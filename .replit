@@ -6,12 +6,8 @@ expertMode = true
 channel = "stable-25_05"
 
 [[ports]]
-localPort = 3000
-externalPort = 80
-
-[[ports]]
 localPort = 5000
-externalPort = 5000
+externalPort = 80
 
 [workflows]
 runButton = "Project"
@@ -31,7 +27,7 @@ author = "agent"
 
 [[workflows.workflow.tasks]]
 task = "shell.exec"
-args = "PORT=5000 npm run dev"
+args = "PORT=5000 npx mastra dev --dir src/mastra"
 waitForPort = 5000
 
 [workflows.workflow.metadata]
