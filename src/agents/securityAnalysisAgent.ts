@@ -54,7 +54,7 @@ export async function runSecurityAnalysisAgent(input: NormalizedInput): Promise<
       { correlationId: input.correlationId, agentId: 'security-analysis-agent', modelName: getModelName(), prompt },
       async () => {
         const agent = getAgent();
-        const response = await agent.generate(prompt, { output: securityAnalysisSchema });
+        const response = await agent.generate(prompt, { structuredOutput: { schema: securityAnalysisSchema } });
         return { result: response.object as z.infer<typeof securityAnalysisSchema>, usage: (response as any).usage };
       }
     );

@@ -408,7 +408,7 @@ Every payload carries the SentinelX `correlationId` so an incident opened in Jir
 
 This repository contains the MVP implementation of SentinelX. It includes real API routes, in-memory approval state, Qdrant-backed seed data with fallback behavior, Enkrypt AI validation fallback, and a dashboard artifact.
 
-At the moment, `npm run build` reports TypeScript errors because the installed Mastra typings do not accept the `output` option used in several `agent.generate()` calls. The runtime code catches LLM compilation failures and falls back to local rules, but the TypeScript build needs a Mastra API compatibility update before production packaging.
+`npm run build` compiles cleanly. All `agent.generate()` calls use the `structuredOutput: { schema }` option (matching the current Mastra Agent API) instead of the unsupported legacy `output` option.
 
 ## Future Improvements
 

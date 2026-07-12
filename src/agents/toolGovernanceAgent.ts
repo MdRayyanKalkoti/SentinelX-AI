@@ -89,7 +89,7 @@ Severity: ${trustData.maxSeverity} | Trust Score: ${trustData.adjustedTrustScore
       { correlationId: trustData.correlationId, agentId: 'tool-governance-agent', modelName: getModelName(), prompt },
       async () => {
         const agent = getAgent();
-        const response = await agent.generate(prompt, { output: govSchema });
+        const response = await agent.generate(prompt, { structuredOutput: { schema: govSchema } });
         return { result: response.object as z.infer<typeof govSchema>, usage: (response as any).usage };
       }
     );

@@ -38,7 +38,7 @@ Base Trust: ${trustProfile.baseTrustScore} | Historical Drift: ${trustProfile.hi
       { correlationId: analysis.correlationId, agentId: 'trust-behavior-agent', modelName: getModelName(), prompt },
       async () => {
         const agent = getAgent();
-        const response = await agent.generate(prompt, { output: trustSchema });
+        const response = await agent.generate(prompt, { structuredOutput: { schema: trustSchema } });
         return { result: response.object as z.infer<typeof trustSchema>, usage: (response as any).usage };
       }
     );

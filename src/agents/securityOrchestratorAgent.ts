@@ -65,7 +65,7 @@ BaselineVerdict: ${status}`;
       { correlationId: govData.correlationId, agentId: 'security-orchestrator-agent', modelName: getModelName(), prompt },
       async () => {
         const agent = getAgent();
-        const response = await agent.generate(prompt, { output: orchestratorSchema });
+        const response = await agent.generate(prompt, { structuredOutput: { schema: orchestratorSchema } });
         return { result: response.object as z.infer<typeof orchestratorSchema>, usage: (response as any).usage };
       }
     );
