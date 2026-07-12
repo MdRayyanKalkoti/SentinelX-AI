@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { createToolGovernanceAgent } from '../../mastra.config.js';
+import { createToolGovernanceAgent, getModelName } from '../../mastra.config.js';
 import { queryEnterprisePolicy } from '../utils/qdrant.js';
 import { RequestMetadata, RiskSeverity } from '../utils/securityTypes.js';
+import { traceLLMCall } from '../utils/tracing.js';
 import { TrustBehaviorResult } from './trustBehaviorAgent.js';
 
 export interface ToolGovernanceResult extends TrustBehaviorResult {
@@ -78,18 +79,20 @@ export async function runToolGovernanceAgent(trustData: TrustBehaviorResult): Pr
 
   // ── LLM policy review via Featherless ─────────────────────────────────
   try {
-    const agent = getAgent();
-    const response = await agent.generate(
-      `Agent: ${trustData.agentId} | Intent: ${trustData.intent}
+    const prompt = `Agent: ${trustData.agentId} | Intent: ${trustData.intent}
 Text: "${trustData.normalizedText}"
 Allowed Tools: ${JSON.stringify(trustData.trustProfile.allowedTools)}
 Allowed Scopes: ${JSON.stringify(trustData.trustProfile.allowedScopes)}
 Policies from Qdrant: ${policies.join('; ')}
-Severity: ${trustData.maxSeverity} | Trust Score: ${trustData.adjustedTrustScore}`,
-      { output: govSchema }
+Severity: ${trustData.maxSeverity} | Trust Score: ${trustData.adjustedTrustScore}`;
+    const result = await traceLLMCall(
+      { correlationId: trustData.correlationId, agentId: 'tool-governance-agent', modelName: getModelName(), prompt },
+      async () => {
+        const agent = getAgent();
+        const response = await agent.generate(prompt, { output: govSchema });
+        return { result: response.object as z.infer<typeof govSchema>, usage: (response as any).usage };
+      }
     );
-
-    const result = response.object as z.infer<typeof govSchema>;
     if (result.governanceAction === 'BLOCK') governanceAction = 'BLOCK';
     else if (result.requiresHumanApproval) requiresHumanApproval = true;
     governanceReasons.push(...result.governanceReasons);

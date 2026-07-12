@@ -1,6 +1,7 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
+import { getSecurityOrchestratorInstructions } from './src/prompts/promptRegistry.js';
 
 // ─── Featherless AI model provider ────────────────────────────────────────
 // Use a getter so the API key is read after dotenv.config() has run in src/index.ts
@@ -71,12 +72,11 @@ export function createSecurityOrchestratorAgent(): Agent {
   return new Agent({
     id: 'security-orchestrator-agent',
     name: 'SecurityOrchestratorAgent',
-    instructions: `You are the Security Orchestrator Agent — the final decision gate in SentinelX.
-Compile all upstream security findings (threats, trust, governance) into a final verdict:
-- BLOCK: Critical threats, very low score, or governance block.
-- REQUIRE_HUMAN_APPROVAL: Moderate risks, anomalies, or flagged for approval.
-- SANITIZE: Detectable but filterable unsafe content.
-- ALLOW: All checks clean.`,
+    // CRISPE-structured prompt (Context/Role/Instruction/Specifics/Personality/
+    // Experiment) with strict JSON schema + few-shot examples — see
+    // src/prompts/promptRegistry.ts. Keeps the final decision gate's prompt
+    // centralized, auditable, and resistant to ad-hoc drift.
+    instructions: getSecurityOrchestratorInstructions(),
     model: getFeatherlessModel(getModelName()),
   });
 }

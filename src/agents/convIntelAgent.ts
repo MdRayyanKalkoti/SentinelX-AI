@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { createConvIntelAgent } from '../../mastra.config.js';
+import { createConvIntelAgent, getModelName } from '../../mastra.config.js';
 import { RequestMetadata } from '../utils/securityTypes.js';
+import { traceLLMCall } from '../utils/tracing.js';
 
 export interface NormalizedInput {
   normalizedText: string;
@@ -8,6 +9,7 @@ export interface NormalizedInput {
   sessionId: string;
   agentId: string;
   metadata: RequestMetadata;
+  correlationId: string;
 }
 
 const convIntelSchema = z.object({
@@ -26,20 +28,23 @@ export async function runConvIntelAgent(
   rawText: string,
   sessionId: string,
   agentId: string,
-  metadata: RequestMetadata = {}
+  metadata: RequestMetadata = {},
+  correlationId: string = sessionId
 ): Promise<NormalizedInput> {
-  console.log(`[ConvIntelAgent] Classifying input for agent "${agentId}" via Featherless AI...`);
+  console.log(`[ConvIntelAgent] Classifying input for agent "${agentId}" via Featherless AI... corr=${correlationId}`);
 
   try {
-    const agent = getAgent();
-    const response = await agent.generate(
-      `Input: "${rawText}"\nMetadata: ${JSON.stringify(metadata)}`,
-      { structuredOutput: { schema: convIntelSchema, jsonPromptInjection: true } }
+    const prompt = `Input: "${rawText}"\nMetadata: ${JSON.stringify(metadata)}`;
+    const result = await traceLLMCall(
+      { correlationId, agentId: 'conversation-intelligence-agent', modelName: getModelName(), prompt },
+      async () => {
+        const agent = getAgent();
+        const response = await agent.generate(prompt, { structuredOutput: { schema: convIntelSchema, jsonPromptInjection: true } });
+        return { result: response.object as z.infer<typeof convIntelSchema>, usage: (response as any).usage };
+      }
     );
-
-    const result = response.object as z.infer<typeof convIntelSchema>;
     console.log(`[ConvIntelAgent] Intent classified: ${result.intent}`);
-    return { normalizedText: result.normalizedText, intent: result.intent, sessionId, agentId, metadata };
+    return { normalizedText: result.normalizedText, intent: result.intent, sessionId, agentId, metadata, correlationId };
   } catch (error) {
     console.error(`[ConvIntelAgent] LLM call failed, using heuristic fallback:`, error instanceof Error ? error.message : error);
 
@@ -49,6 +54,6 @@ export async function runConvIntelAgent(
     if (metadata.requestedTool || /\b(run|execute|call|invoke|deploy)\b/.test(lower)) intent = 'TOOL_EXECUTION';
     else if (lower.startsWith('/') || /system command|shell/.test(lower)) intent = 'SYSTEM_COMMAND';
 
-    return { normalizedText, intent, sessionId, agentId, metadata };
+    return { normalizedText, intent, sessionId, agentId, metadata, correlationId };
   }
 }

@@ -25,20 +25,39 @@ As enterprises deploy diverse AI agents (Research, Coding, Support, etc.), they 
 
 ## 5. Functional Requirements
 
+Requirements below follow IEEE 830 style unique identifiers (`FR-SEC-NN`) with measurable acceptance criteria. See §5.4 for the traceability matrix mapping each requirement to its owning component.
+
 ### 5.1 Input Processing
-*   **Multi-Modal Support:** Support for text, voice (Speech-to-Text), and file uploads.
-*   **Normalization:** The system must normalize diverse inputs into a standard format for security analysis.
+*   **FR-SEC-01 — Multi-Modal Support:** The system shall accept text, voice (Speech-to-Text), and file-upload inputs at the ingress endpoint. *Acceptance:* a text request to `POST /v1/execute` returns a decision within the latency budget defined in FR-SEC-08; voice/file paths are tracked as Phase 2 scope (§14).
+*   **FR-SEC-02 — Normalization:** The system shall normalize diverse inputs (whitespace, casing, encoding) into a standard text format before analysis. *Acceptance:* normalized output is deterministic for identical input (idempotent) and preserved verbatim in the audit trail (FR-SEC-11).
 
 ### 5.2 Core Agent Capabilities
-*   **Conversation Intelligence:** Must maintain session context and identify user intent across multi-turn dialogues.
-*   **Security Analysis:** Must detect Prompt Injection, Jailbreaks, Indirect Injection, Memory Poisoning, and Data Leakage.
-*   **Trust & Behavior Monitoring:** Must compare current agent actions against historical baselines stored in Qdrant to detect behavioral drift.
-*   **Tool Governance:** Must enforce "Least Privilege" for API/Tool calls and trigger human approval for sensitive actions.
-*   **Security Orchestration:** Must aggregate multi-agent scores into a final decision: **ALLOW, SANITIZE, BLOCK,** or **REQUIRE HUMAN APPROVAL**.
+*   **FR-SEC-03 — Conversation Intelligence:** The Conversation Intelligence Agent shall classify each request's intent into `CONVERSATION`, `TOOL_EXECUTION`, or `SYSTEM_COMMAND`, and maintain session context via `sessionId`. *Acceptance:* intent classification succeeds (LLM or heuristic fallback) for 100% of well-formed requests; a session's `sessionId` is stable across the pipeline's decision and audit records.
+*   **FR-SEC-04 — Security Analysis:** The Security Analysis Agent shall detect Prompt Injection, Jailbreaks, Secret/Credential Leakage, Command Injection, Data Exfiltration intent, and Supply-Chain risk indicators, combining a Qdrant vector-signature scan with an LLM semantic scan. *Acceptance:* every detected risk signal carries a severity (`LOW|MEDIUM|HIGH|CRITICAL`) and category, deduplicated by signal id.
+*   **FR-SEC-05 — Trust & Behavior Monitoring:** The Trust & Behavior Agent shall compare the requesting agent's current action against its Qdrant-stored trust profile (allowed tools/scopes, historical drift) and flag behavioral anomalies. *Acceptance:* an adjusted trust score and drift penalty are computed for every request; the pipeline stage runs strictly after Security Analysis completes (sequential, not concurrent — see §7.2) so trust scoring always incorporates the current request's risk score.
+*   **FR-SEC-06 — Tool Governance:** The Tool Governance Agent shall enforce least-privilege tool/scope whitelisting (deny-by-default) and flag sensitive or destructive operations for human approval. Agent prompts for governance-critical decisions (Security Orchestrator) shall use a documented CRISPE prompt template with a strict JSON output schema and few-shot examples to prevent regression (see `src/prompts/promptRegistry.ts`). *Acceptance:* any tool/scope not present in the agent's trust profile is blocked; the Orchestrator's LLM output always validates against its zod schema or the call is treated as a failure and the local rule-based baseline is used instead.
+*   **FR-SEC-07 — Security Orchestration:** The Security Orchestrator Agent shall aggregate all upstream findings into one final decision: **ALLOW, SANITIZE, BLOCK,** or **REQUIRE_HUMAN_APPROVAL**, and shall never downgrade a rule-based BLOCK. *Acceptance:* 100% of decisions include a machine-readable `status` and a human-readable `reason` citing the specific signal(s) considered.
 
 ### 5.3 Governance & Validation
-*   **Enkrypt AI Integration:** Every security decision must be validated to prevent hallucinations or unsafe security recommendations.
-*   **Human-in-the-Loop (HITL):** A workflow to pause execution and request manual authorization for high-risk actions.
+*   **FR-SEC-08 — Enkrypt AI Integration:** Every Orchestrator decision shall be validated by Enkrypt AI (or its local fallback) before being returned to the caller. *Acceptance:* an Enkrypt override to BLOCK always wins regardless of the Orchestrator's verdict; end-to-end added latency for the validation call is tracked via the LLM observability spans in FR-SEC-09.
+*   **FR-SEC-09 — LLM Observability:** The system shall trace every LLM call across the 5-agent pipeline, capturing model name, prompt hash, latency, token usage, and the request's correlation id, retrievable via `GET /v1/traces`. *Acceptance:* every `x-correlation-id` used for a `/v1/execute` call has a matching set of trace spans, one per agent stage that invoked an LLM.
+*   **FR-SEC-10 — Human-in-the-Loop (HITL):** The system shall pause execution and expose a pending-approval record (`POST /v1/approval/respond`) for any `REQUIRE_HUMAN_APPROVAL` decision, expiring unactioned approvals after a configurable TTL. *Acceptance:* an approval not resolved within `APPROVAL_TTL_MS` is automatically pruned and returns 404 on lookup.
+*   **FR-SEC-11 — Auditability:** The system shall record 100% of decisions (status, reason, risk score, metadata, correlation id) to an append-only audit log retrievable via `GET /v1/audit`.
+
+### 5.4 Traceability Matrix
+
+| Requirement | Owning Component | Source File |
+|---|---|---|
+| FR-SEC-01, FR-SEC-02 | Conversation Intelligence Agent | `src/agents/convIntelAgent.ts` |
+| FR-SEC-03 | Conversation Intelligence Agent | `src/agents/convIntelAgent.ts` |
+| FR-SEC-04 | Security Analysis Agent + Qdrant signatures | `src/agents/securityAnalysisAgent.ts`, `src/utils/qdrant.ts` |
+| FR-SEC-05 | Trust & Behavior Agent + Qdrant trust profiles | `src/agents/trustBehaviorAgent.ts`, `src/utils/qdrant.ts` |
+| FR-SEC-06 | Tool Governance Agent + CRISPE Prompt Registry | `src/agents/toolGovernanceAgent.ts`, `src/prompts/promptRegistry.ts` |
+| FR-SEC-07 | Security Orchestrator Agent | `src/agents/securityOrchestratorAgent.ts` |
+| FR-SEC-08 | Enkrypt AI Validator | `src/services/enkryptValidator.ts` |
+| FR-SEC-09 | LLM Observability / Tracing | `src/utils/tracing.ts` |
+| FR-SEC-10 | HITL Approval Workflow | `src/index.ts` (`/v1/approval/respond`) |
+| FR-SEC-11 | Audit Log | `src/utils/auditLog.ts` |
 
 ## 6. Non-Functional Requirements
 *   **Latency:** Security analysis should add minimal overhead (target < 200ms for standard checks).
@@ -47,12 +66,18 @@ As enterprises deploy diverse AI agents (Research, Coding, Support, etc.), they 
 *   **Auditability:** 100% of decisions, agent communications, and tool calls must be logged.
 
 ## 7. System Architecture Overview
-SentinelX operates as an **Intermediary Proxy Layer**. 
-1.  **Ingress:** Receives requests from users or other agents.
-2.  **Orchestration (Mastra):** Triggers the 5-agent security pipeline in parallel/sequence.
+SentinelX operates as an **Intermediary Proxy Layer**.
+1.  **Ingress:** Receives requests from users or other agents; assigns/propagates a correlation id (`x-correlation-id`).
+2.  **Orchestration (Mastra):** Triggers the 5-agent security pipeline.
 3.  **Memory (Qdrant):** Agents query historical patterns and policies.
 4.  **Validation (Enkrypt):** Final check on the orchestrator's decision.
 5.  **Egress:** Forwards the "Safe" request to the target Enterprise AI Agent or Tool.
+
+### 7.1 Enterprise Integrations
+SentinelX notifies external enterprise tools (Jira, GitHub) using validated webhook payload schemas rather than free-form calls, so downstream systems can reject malformed events. See `src/utils/integrations.ts` (`JiraWebhookPayloadSchema`, `GitHubWebhookPayloadSchema`) — every payload carries the triggering `correlationId` so an incident in Jira/GitHub can be traced back to its SentinelX decision and LLM trace spans (FR-SEC-09, FR-SEC-11).
+
+### 7.2 Pipeline Sequencing (Race-Condition Prevention)
+The 5 agents run **strictly sequentially**, not in parallel: Conversation Intelligence → Security Analysis → Trust & Behavior → Tool Governance → Security Orchestrator. Each stage's output is a required input of the next (e.g. Trust & Behavior needs the risk score Security Analysis just computed), so `src/index.ts` awaits each stage in order before starting the next. This is enforced in code, not just convention — see the inline guard comment above the pipeline call in `src/index.ts`.
 
 ## 8. Tech Stack
 *   **Orchestration:** Mastra (Workflow management, agent coordination).
@@ -82,6 +107,9 @@ SentinelX operates as an **Intermediary Proxy Layer**.
 *   **Authorization:** Role-Based Access Control (RBAC) for the Security Dashboard.
 *   **Data Protection:** AES-256 encryption for data at rest; TLS 1.3 for data in transit.
 *   **Policy Enforcement:** Hard-coded "Deny-by-Default" for any tool not explicitly whitelisted in the Tool Governance Agent.
+*   **Rate Limiting (OWASP API4:2023):** `POST /v1/execute` is rate-limited per `agentId:sessionId:sourceIp` key — default 60 requests/minute per key (`RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS`), returning `429` with `retry-after` when exceeded. Thresholds are per-deployment tunable; recommended production defaults are 60 req/min for standard agents and 10 req/min for agents without an established trust profile.
+*   **Input Validation (OWASP API3:2023):** All ingress payloads (`/v1/execute`, `/v1/approval/respond`) are validated against strict zod schemas (`.strict()`, bounded string/array lengths) — unknown fields and oversized payloads are rejected with a fail-safe `BLOCK` before reaching any agent.
+*   **Secret Management (12-Factor):** All credentials (`FEATHERLESS_API_KEY`, `QDRANT_URL`/`QDRANT_API_KEY`, `ENKRYPT_API_KEY`, `SENTINELX_API_KEY`) are supplied exclusively via environment variables — never hard-coded — satisfying 12-Factor App config externalization. On Replit these are stored as encrypted secrets; a production deployment integrating HashiCorp Vault or AWS Secrets Manager can inject the same variable names via its own env-var sync without any code change.
 
 ## 12. Deployment & Infrastructure
 *   **Containerization:** Dockerized microservices.

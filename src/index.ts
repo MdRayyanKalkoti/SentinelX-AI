@@ -12,6 +12,7 @@ import { getAlerts, resolveAlert } from './utils/alertsDb.js';
 import { storeConversation, initQdrantCollections } from './utils/qdrant.js';
 import { checkRateLimit } from './utils/rateLimiter.js';
 import { RequestMetadata } from './utils/securityTypes.js';
+import { getTraceSpans, getTraceSpansForCorrelation } from './utils/tracing.js';
 import { initMastra } from '../mastra.config.js';
 
 dotenv.config();
@@ -150,7 +151,12 @@ app.post('/v1/execute', async (req: express.Request, res: express.Response) => {
   console.log(`\n=== SentinelX Security Pipeline corr=${correlationId} agent=${agentId} session=${sessionId} ===`);
 
   try {
-    const normalized = await runConvIntelAgent(text, sessionId, agentId, enrichedMetadata);
+    // Strictly sequential by design (FR-SEC-05 / PRD §7.2): each stage's output
+    // is the required input of the next, so the pipeline is awaited stage by
+    // stage rather than run concurrently. This also guarantees a single,
+    // consistent correlation id is threaded through every LLM trace span
+    // below — do not parallelize these awaits.
+    const normalized = await runConvIntelAgent(text, sessionId, agentId, enrichedMetadata, correlationId);
     const analysis = await runSecurityAnalysisAgent(normalized);
     const trustData = await runTrustBehaviorAgent(analysis);
     const govData = await runToolGovernanceAgent(trustData);
@@ -263,6 +269,13 @@ app.get('/v1/audit', (req: express.Request, res: express.Response) => {
   res.status(200).json({ total: events.length, events, correlationId: res.locals.correlationId });
 });
 
+app.get('/v1/traces', (req: express.Request, res: express.Response) => {
+  const correlationId = typeof req.query.correlationId === 'string' ? req.query.correlationId : undefined;
+  const limit = Number(req.query.limit ?? 100);
+  const spans = correlationId ? getTraceSpansForCorrelation(correlationId) : getTraceSpans(Number.isFinite(limit) ? limit : 100);
+  res.status(200).json({ total: spans.length, spans, correlationId: res.locals.correlationId });
+});
+
 app.post('/v1/approval/respond', (req: express.Request, res: express.Response) => {
   pruneExpiredApprovals();
   const parsed = approvalSchema.safeParse(req.body);
@@ -309,5 +322,6 @@ app.listen(PORT, () => {
   console.log(`║  POST /v1/alerts/:id/resolve                         ║`);
   console.log(`║  GET  /v1/audit                                      ║`);
   console.log(`║  POST /v1/approval/respond ← HITL decisions          ║`);
+  console.log(`║  GET  /v1/traces           ← LLM observability spans ║`);
   console.log(`╚══════════════════════════════════════════════════════╝\n`);
 });

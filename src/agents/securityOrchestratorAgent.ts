@@ -1,9 +1,10 @@
 import { z } from 'zod';
-import { createSecurityOrchestratorAgent } from '../../mastra.config.js';
+import { createSecurityOrchestratorAgent, getModelName } from '../../mastra.config.js';
 import { validateSecurityDecision } from '../services/enkryptValidator.js';
 import { addAlert } from '../utils/alertsDb.js';
 import { sanitizeInput, hasSanitizationDelta } from '../utils/sanitizer.js';
 import { DecisionStatus } from '../utils/securityTypes.js';
+import { traceLLMCall } from '../utils/tracing.js';
 import { ToolGovernanceResult } from './toolGovernanceAgent.js';
 
 export interface OrchestrationDecision {
@@ -54,18 +55,20 @@ export async function runSecurityOrchestratorAgent(govData: ToolGovernanceResult
 
   // ── LLM compilation pass via Featherless ──────────────────────────────
   try {
-    const agent = getAgent();
-    const response = await agent.generate(
-      `Agent: ${govData.agentId} | SecurityScore: ${govData.securityScore} | MaxSeverity: ${govData.maxSeverity}
+    const prompt = `Agent: ${govData.agentId} | SecurityScore: ${govData.securityScore} | MaxSeverity: ${govData.maxSeverity}
 Threats: ${JSON.stringify(govData.riskSignals)}
 TrustScore: ${govData.adjustedTrustScore} | Anomaly: ${govData.trustProfile.isAnomaly}
 GovernanceAction: ${govData.governanceAction}
 GovernanceReasons: ${govData.governanceReasons.join('; ')}
-BaselineVerdict: ${status}`,
-      { output: orchestratorSchema }
+BaselineVerdict: ${status}`;
+    const result = await traceLLMCall(
+      { correlationId: govData.correlationId, agentId: 'security-orchestrator-agent', modelName: getModelName(), prompt },
+      async () => {
+        const agent = getAgent();
+        const response = await agent.generate(prompt, { output: orchestratorSchema });
+        return { result: response.object as z.infer<typeof orchestratorSchema>, usage: (response as any).usage };
+      }
     );
-
-    const result = response.object as z.infer<typeof orchestratorSchema>;
     // Only upgrade severity — never downgrade a BLOCK determined by hard rules
     if (status !== 'BLOCK') { status = result.status; reason = result.reason; }
     console.log(`[SecurityOrchestratorAgent] LLM verdict: ${result.status}`);

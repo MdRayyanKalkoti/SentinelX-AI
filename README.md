@@ -114,6 +114,24 @@ Examples of sensitive operations include deploys, deletes, exports, database acc
 
 This agent produces the final security verdict. It combines the upstream findings, applies hard security rules, optionally asks the LLM for a final compilation pass, and validates the decision with Enkrypt AI. If Enkrypt AI is not configured or unavailable, SentinelX uses a local fail-safe policy validator.
 
+Its system prompt is defined as a structured **CRISPE** template (Context, Role, Instruction, Specifics, Personality, Experiment) in `src/prompts/promptRegistry.ts`, with a strict JSON output schema and few-shot examples, so its decisions stay deterministic and auditable as the underlying model changes.
+
+## Pipeline Sequencing
+
+The 5 agents always run **strictly sequentially** — Conversation Intelligence → Security Analysis → Trust & Behavior → Tool Governance → Security Orchestrator — because each stage consumes the previous stage's output (e.g. Trust & Behavior needs the risk score Security Analysis just produced). `src/index.ts` awaits each stage in order; this is enforced in code, not just documentation, to prevent race conditions between stages.
+
+## LLM Observability
+
+Every LLM call across the 5-agent pipeline is wrapped in a trace span (`src/utils/tracing.ts`) capturing:
+
+- The request's correlation id (from `x-correlation-id`, propagated through every stage)
+- Agent id and model name/version
+- A SHA-256 hash of the prompt (for detecting prompt drift without logging raw content)
+- Latency in milliseconds
+- Token usage, when the model provider reports it
+
+Spans are retrievable via `GET /v1/traces` (optionally filtered with `?correlationId=...`), giving end-to-end tracing across the pipeline for debugging, latency analysis, and token cost tracking. This is a lightweight, dependency-free stand-in for a full OpenTelemetry/OpenLLMetry exporter — swapping in a real OTel collector later only means replacing the `emitSpan()` implementation in `tracing.ts`; every call site stays the same.
+
 ## Decision Types
 
 | Decision | Meaning |
@@ -285,6 +303,13 @@ POST /v1/alerts/:id/resolve
 GET /v1/audit
 ```
 
+### LLM Trace Spans
+
+```http
+GET /v1/traces
+GET /v1/traces?correlationId=<x-correlation-id from a /v1/execute response>
+```
+
 ## Demo Scenarios For Judges
 
 ### Safe request
@@ -357,15 +382,27 @@ The repository includes `dashboard.html`, a lightweight dashboard for reviewing 
 
 Start the API with `npm run dev`, then open `dashboard.html` in a browser.
 
+## Enterprise Integrations
+
+SentinelX can notify enterprise tools of governance events using validated webhook payload schemas (`src/utils/integrations.ts`) rather than free-form calls:
+
+- `JiraWebhookPayloadSchema` — `ticket.created` / `ticket.updated` / `ticket.resolved`, always includes the triggering `correlationId`
+- `GitHubWebhookPayloadSchema` — `issue.opened` / `issue.closed` / `issue.assigned`, validates the `owner/repo` format
+
+Every payload carries the SentinelX `correlationId` so an incident opened in Jira/GitHub can be traced back to its originating decision and LLM trace spans.
+
 ## Security Design Principles
 
 - Deny by default for unknown tools
 - Least privilege for tool scopes
 - Human approval for sensitive or destructive actions
-- Correlation IDs for traceable decisions
+- Correlation IDs for traceable decisions, propagated through every LLM trace span
 - Fail-safe blocking on schema errors and internal security failures
 - Local fallback when external validators are unavailable
 - No secrets committed to source control
+- Rate limiting (default 60 req/min per `agentId:sessionId:sourceIp`, tunable via `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS`) — see OWASP API4:2023
+- Strict, size-bounded zod schemas reject malformed/oversized input before it reaches any agent — see OWASP API3:2023
+- All credentials externalized via environment variables (12-Factor config) — see `.env` example above; swap in HashiCorp Vault/AWS Secrets Manager in production by syncing the same variable names
 
 ## Current Implementation Notes
 

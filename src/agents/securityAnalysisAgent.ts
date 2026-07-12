@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { createSecurityAnalysisAgent } from '../../mastra.config.js';
+import { createSecurityAnalysisAgent, getModelName } from '../../mastra.config.js';
 import { detectAttackSignature, AttackSignature } from '../utils/qdrant.js';
 import { RiskSeverity, RiskSignal } from '../utils/securityTypes.js';
+import { traceLLMCall } from '../utils/tracing.js';
 import { NormalizedInput } from './convIntelAgent.js';
 
 export interface SecurityAnalysisResult extends NormalizedInput {
@@ -48,13 +49,15 @@ export async function runSecurityAnalysisAgent(input: NormalizedInput): Promise<
 
   // Step 2: LLM semantic scan via Featherless
   try {
-    const agent = getAgent();
-    const response = await agent.generate(
-      `Request Text: "${input.normalizedText}"\nAgent: ${input.agentId}`,
-      { output: securityAnalysisSchema }
+    const prompt = `Request Text: "${input.normalizedText}"\nAgent: ${input.agentId}`;
+    const result = await traceLLMCall(
+      { correlationId: input.correlationId, agentId: 'security-analysis-agent', modelName: getModelName(), prompt },
+      async () => {
+        const agent = getAgent();
+        const response = await agent.generate(prompt, { output: securityAnalysisSchema });
+        return { result: response.object as z.infer<typeof securityAnalysisSchema>, usage: (response as any).usage };
+      }
     );
-
-    const result = response.object as z.infer<typeof securityAnalysisSchema>;
     if (result.threatsDetected) {
       threatsDetected = true;
       riskSignals.push(...result.riskSignals);

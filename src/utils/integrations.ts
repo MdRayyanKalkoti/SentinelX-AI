@@ -1,3 +1,32 @@
+import { z } from 'zod';
+
+// ─── Enterprise integration webhook schemas ────────────────────────────────
+// Concrete, validated payload contracts for the enterprise tools SentinelX
+// notifies (Jira, GitHub). These are the schemas an enterprise's Jira/GitHub
+// webhook config must match to interoperate with SentinelX's HITL and
+// governance workflows (PRD §5.2 Tool Governance, FR-SEC-07).
+
+export const JiraWebhookPayloadSchema = z.object({
+  event: z.enum(['ticket.created', 'ticket.updated', 'ticket.resolved']),
+  ticketId: z.string().min(1),
+  summary: z.string().min(1).max(255),
+  description: z.string().max(4000).optional(),
+  assignee: z.string().min(1),
+  deadline: z.string().datetime().optional(),
+  correlationId: z.string().min(1).describe('SentinelX correlation id that triggered this ticket, for end-to-end traceability'),
+}).strict();
+export type JiraWebhookPayload = z.infer<typeof JiraWebhookPayloadSchema>;
+
+export const GitHubWebhookPayloadSchema = z.object({
+  event: z.enum(['issue.opened', 'issue.closed', 'issue.assigned']),
+  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, 'expected "owner/repo" format'),
+  issueNumber: z.number().int().positive().optional(),
+  title: z.string().min(1).max(255),
+  assignee: z.string().min(1),
+  correlationId: z.string().min(1),
+}).strict();
+export type GitHubWebhookPayload = z.infer<typeof GitHubWebhookPayloadSchema>;
+
 export interface ToolActivity {
   commitsCount: number;
   ticketsUpdated: boolean;

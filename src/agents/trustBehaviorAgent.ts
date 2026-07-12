@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { createTrustBehaviorAgent } from '../../mastra.config.js';
+import { createTrustBehaviorAgent, getModelName } from '../../mastra.config.js';
 import { getAgentTrustProfile, TrustProfile } from '../utils/qdrant.js';
+import { traceLLMCall } from '../utils/tracing.js';
 import { SecurityAnalysisResult } from './securityAnalysisAgent.js';
 
 export interface TrustBehaviorResult extends SecurityAnalysisResult {
@@ -29,16 +30,18 @@ export async function runTrustBehaviorAgent(analysis: SecurityAnalysisResult): P
 
   // LLM behavioral drift check
   try {
-    const agent = getAgent();
-    const response = await agent.generate(
-      `Agent: ${analysis.agentId} | Intent: ${analysis.intent} | Text: "${analysis.normalizedText}"
+    const prompt = `Agent: ${analysis.agentId} | Intent: ${analysis.intent} | Text: "${analysis.normalizedText}"
 Allowed Tools: ${JSON.stringify(trustProfile.allowedTools)}
 Allowed Scopes: ${JSON.stringify(trustProfile.allowedScopes)}
-Base Trust: ${trustProfile.baseTrustScore} | Historical Drift: ${trustProfile.historicalDrift}`,
-      { output: trustSchema }
+Base Trust: ${trustProfile.baseTrustScore} | Historical Drift: ${trustProfile.historicalDrift}`;
+    const result = await traceLLMCall(
+      { correlationId: analysis.correlationId, agentId: 'trust-behavior-agent', modelName: getModelName(), prompt },
+      async () => {
+        const agent = getAgent();
+        const response = await agent.generate(prompt, { output: trustSchema });
+        return { result: response.object as z.infer<typeof trustSchema>, usage: (response as any).usage };
+      }
     );
-
-    const result = response.object as z.infer<typeof trustSchema>;
     if (result.isAnomaly) isAnomaly = true;
     console.log(`[TrustBehaviorAgent] Anomaly=${isAnomaly}: ${result.anomalyReason}`);
   } catch (error) {
