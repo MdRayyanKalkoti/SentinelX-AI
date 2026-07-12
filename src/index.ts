@@ -114,12 +114,11 @@ function getClientIp(req: express.Request): string {
 // Serve the bundled SecOps dashboard at the root so the Replit preview shows
 // something meaningful instead of a bare 404 for an API-only backend.
 app.get('/', (_req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'dashboard.html'));
+  res.sendFile(path.join(__dirname, '..', '..', 'dashboard.html'));
 });
 
-// Live, interactive two-pane judge demo (prompt console + live pipeline dashboard).
 app.get('/demo', (_req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'demo.html'));
+  res.sendFile(path.join(__dirname, '..', '..', 'demo.html'));
 });
 
 app.get('/healthz', (_req, res) => {
