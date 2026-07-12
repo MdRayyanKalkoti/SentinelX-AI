@@ -1,0 +1,518 @@
+{
+  "version": "1.0",
+  "diagramId": "08506fb1-167c-4d2e-b5c6-7f5127fa35c3",
+  "title": "Architecture Diagram",
+  "nodes": [
+    {
+      "id": "user-client",
+      "type": "frontend",
+      "label": "SentinelX Portal",
+      "generic_name": "user interface",
+      "ports": [
+        {
+          "id": "out-http",
+          "label": "Requests",
+          "side": "right"
+        },
+        {
+          "id": "in",
+          "label": "Input",
+          "side": "left"
+        }
+      ],
+      "data": {
+        "description": "Enterprise users interacting via text or voice.",
+        "tech": [
+          "react",
+          "nextjs",
+          "tailwind-css"
+        ],
+        "cloud": "aws",
+        "isolated": false
+      }
+    },
+    {
+      "id": "sentinel-gateway",
+      "type": "api-gateway",
+      "label": "Security Gateway",
+      "generic_name": "api gateway",
+      "ports": [
+        {
+          "id": "in-http",
+          "label": "Inbound",
+          "side": "left"
+        },
+        {
+          "id": "out-internal",
+          "label": "Internal Routing",
+          "side": "right"
+        }
+      ],
+      "data": {
+        "description": "Entry point for all AI requests, handling authentication and rate limiting.",
+        "tech": [
+          "kong",
+          "nginx",
+          "auth0"
+        ],
+        "cloud": "aws",
+        "isolated": false
+      }
+    },
+    {
+      "id": "conv-intel-agent",
+      "type": "service",
+      "label": "Conversation Intelligence Agent",
+      "generic_name": "input processor agent",
+      "ports": [
+        {
+          "id": "in-req",
+          "label": "Request In",
+          "side": "left"
+        },
+        {
+          "id": "out-analysis",
+          "label": "To Analysis",
+          "side": "right"
+        }
+      ],
+      "data": {
+        "description": "Processes text, extracts intent, and normalizes input for security analysis.",
+        "tech": [
+          "python",
+          "fastapi",
+          "langchain"
+        ],
+        "cloud": "aws",
+        "isolated": false
+      }
+    },
+    {
+      "id": "security-analysis-agent",
+      "type": "service",
+      "label": "Security Analysis Agent",
+      "generic_name": "cybersecurity agent",
+      "ports": [
+        {
+          "id": "in-analysis",
+          "label": "From Intel",
+          "side": "left"
+        },
+        {
+          "id": "out-trust",
+          "label": "To Trust Agent",
+          "side": "right"
+        }
+      ],
+      "data": {
+        "description": "Detects prompt injections, jailbreaks, and data leakage attempts.",
+        "tech": [
+          "python",
+          "mastra",
+          "pydantic-ai",
+          "llama-guard-3"
+        ],
+        "cloud": "aws",
+        "isolated": false
+      }
+    },
+    {
+      "id": "trust-behavior-agent",
+      "type": "service",
+      "label": "Trust & Behavior Agent",
+      "generic_name": "behavioral analyst agent",
+      "ports": [
+        {
+          "id": "in-trust-req",
+          "label": "Inbound",
+          "side": "left"
+        },
+        {
+          "id": "out-gov-req",
+          "label": "To Governance",
+          "side": "right"
+        },
+        {
+          "id": "qdrant-io",
+          "label": "Memory Access",
+          "side": "bottom"
+        },
+        {
+          "id": "right-2",
+          "side": "right",
+          "label": "Right 2"
+        }
+      ],
+      "data": {
+        "description": "Evaluates agent trust scores and detects behavioral anomalies using historical data.",
+        "tech": [
+          "python",
+          "mastra",
+          "scikit-learn"
+        ],
+        "cloud": "aws",
+        "isolated": false
+      }
+    },
+    {
+      "id": "tool-governance-agent",
+      "type": "service",
+      "label": "Tool Governance Agent",
+      "generic_name": "policy enforcement agent",
+      "ports": [
+        {
+          "id": "in-gov-req",
+          "label": "Inbound",
+          "side": "left"
+        },
+        {
+          "id": "out-orch-req",
+          "label": "To Orchestrator",
+          "side": "right"
+        }
+      ],
+      "data": {
+        "description": "Validates tool permissions and enforces least-privilege access policies.",
+        "tech": [
+          "python",
+          "mastra",
+          "opa-rego"
+        ],
+        "cloud": "aws",
+        "isolated": false
+      }
+    },
+    {
+      "id": "security-orchestrator-agent",
+      "type": "service",
+      "label": "Security Orchestrator Agent",
+      "generic_name": "workflow orchestrator",
+      "ports": [
+        {
+          "id": "in-orch-req",
+          "label": "Inbound",
+          "side": "left"
+        },
+        {
+          "id": "out-enkrypt-req",
+          "label": "To Validation",
+          "side": "right"
+        },
+        {
+          "id": "out-external-agent-req",
+          "label": "To Target Agent",
+          "side": "bottom"
+        },
+        {
+          "id": "right-2",
+          "label": "Right 2",
+          "side": "right"
+        },
+        {
+          "id": "right-3",
+          "side": "right",
+          "label": "Right 3"
+        }
+      ],
+      "data": {
+        "description": "The central brain orchestrating the multi-agent security workflow and human approvals.",
+        "tech": [
+          "python",
+          "mastra-orchestrator",
+          "temporal-io"
+        ],
+        "cloud": "aws",
+        "isolated": false
+      }
+    },
+    {
+      "id": "enkrypt-validator-service",
+      "type": "service",
+      "label": "Enkrypt AI Validator",
+      "generic_name": "output validator",
+      "ports": [
+        {
+          "id": "in-val-req",
+          "label": "Inbound",
+          "side": "left"
+        },
+        {
+          "id": "out-val-res",
+          "label": "Validated Decision",
+          "side": "right"
+        }
+      ],
+      "data": {
+        "description": "Final validation layer to ensure security decisions are not hallucinated or unsafe.",
+        "tech": [
+          "enkrypt-ai-sdk",
+          "python"
+        ],
+        "cloud": "aws",
+        "isolated": true
+      }
+    },
+    {
+      "id": "qdrant-security-memory",
+      "type": "database",
+      "label": "Qdrant Security Memory",
+      "generic_name": "security memory store",
+      "ports": [
+        {
+          "id": "db-port",
+          "label": "Vector Search",
+          "side": "top"
+        },
+        {
+          "id": "in",
+          "label": "Input",
+          "side": "left"
+        },
+        {
+          "id": "out",
+          "label": "Output",
+          "side": "right"
+        }
+      ],
+      "data": {
+        "description": "Vector database storing historical attacks, behavioral baselines, and security memory.",
+        "tech": [
+          "qdrant",
+          "vector-db"
+        ],
+        "cloud": "aws",
+        "isolated": false
+      }
+    },
+    {
+      "id": "security-ops-dashboard",
+      "type": "frontend",
+      "label": "Security Ops Dashboard",
+      "generic_name": "security dashboard",
+      "ports": [
+        {
+          "id": "in-ws-data",
+          "label": "Real-time Feed",
+          "side": "left"
+        },
+        {
+          "id": "out",
+          "label": "Output",
+          "side": "right"
+        }
+      ],
+      "data": {
+        "description": "Real-time monitoring of agent trust, incidents, and policy violations.",
+        "tech": [
+          "react-flow",
+          "shadcn-ui",
+          "recharts"
+        ],
+        "cloud": "aws",
+        "isolated": false
+      }
+    },
+    {
+      "id": "enterprise-ai-agents-pool",
+      "type": "service",
+      "label": "Enterprise AI Agents Pool",
+      "generic_name": "protected agents",
+      "ports": [
+        {
+          "id": "in-secured-req",
+          "label": "Secured Request",
+          "side": "top"
+        },
+        {
+          "id": "in",
+          "label": "Input",
+          "side": "left"
+        },
+        {
+          "id": "out",
+          "label": "Output",
+          "side": "right"
+        }
+      ],
+      "data": {
+        "description": "The actual enterprise agents (Coding, Support, etc.) being protected by SentinelX.",
+        "tech": [
+          "langgraph-agents",
+          "crewai-agents"
+        ],
+        "cloud": "external",
+        "isolated": true
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "user-to-gw",
+      "source": {
+        "nodeId": "user-client",
+        "portId": "out-http"
+      },
+      "target": {
+        "nodeId": "sentinel-gateway",
+        "portId": "in-http"
+      },
+      "type": "http",
+      "label": null
+    },
+    {
+      "id": "gw-to-intel",
+      "source": {
+        "nodeId": "sentinel-gateway",
+        "portId": "out-internal"
+      },
+      "target": {
+        "nodeId": "conv-intel-agent",
+        "portId": "in-req"
+      },
+      "type": "internal-api",
+      "label": null
+    },
+    {
+      "id": "intel-to-analysis",
+      "source": {
+        "nodeId": "conv-intel-agent",
+        "portId": "out-analysis"
+      },
+      "target": {
+        "nodeId": "security-analysis-agent",
+        "portId": "in-analysis"
+      },
+      "type": "internal-api",
+      "label": null
+    },
+    {
+      "id": "analysis-to-trust",
+      "source": {
+        "nodeId": "security-analysis-agent",
+        "portId": "out-trust"
+      },
+      "target": {
+        "nodeId": "trust-behavior-agent",
+        "portId": "in-trust-req"
+      },
+      "type": "internal-api",
+      "label": null
+    },
+    {
+      "id": "trust-to-gov",
+      "source": {
+        "nodeId": "trust-behavior-agent",
+        "portId": "out-gov-req"
+      },
+      "target": {
+        "nodeId": "tool-governance-agent",
+        "portId": "in-gov-req"
+      },
+      "type": "internal-api",
+      "label": null
+    },
+    {
+      "id": "gov-to-orch",
+      "source": {
+        "nodeId": "tool-governance-agent",
+        "portId": "out-orch-req"
+      },
+      "target": {
+        "nodeId": "security-orchestrator-agent",
+        "portId": "in-orch-req"
+      },
+      "type": "internal-api",
+      "label": null
+    },
+    {
+      "id": "orch-to-enkrypt",
+      "source": {
+        "nodeId": "security-orchestrator-agent",
+        "portId": "out-enkrypt-req"
+      },
+      "target": {
+        "nodeId": "enkrypt-validator-service",
+        "portId": "in-val-req"
+      },
+      "type": "internal-api",
+      "label": null
+    },
+    {
+      "id": "trust-to-qdrant",
+      "source": {
+        "nodeId": "trust-behavior-agent",
+        "portId": "right-2"
+      },
+      "target": {
+        "nodeId": "qdrant-security-memory",
+        "portId": "in"
+      },
+      "type": "database",
+      "label": null
+    },
+    {
+      "id": "orch-to-external-agents",
+      "source": {
+        "nodeId": "security-orchestrator-agent",
+        "portId": "right-2"
+      },
+      "target": {
+        "nodeId": "enterprise-ai-agents-pool",
+        "portId": "in"
+      },
+      "type": "grpc",
+      "label": null
+    },
+    {
+      "id": "orch-to-dashboard-ws",
+      "source": {
+        "nodeId": "security-orchestrator-agent",
+        "portId": "right-3"
+      },
+      "target": {
+        "nodeId": "security-ops-dashboard",
+        "portId": "in-ws-data"
+      },
+      "type": "websocket",
+      "label": null
+    }
+  ],
+  "groups": [
+    {
+      "children": [
+        "sentinel-gateway",
+        "security-ops-dashboard",
+        "user-client"
+      ],
+      "id": "sentinel-edge-layer",
+      "label": "Edge & Interface Layer"
+    },
+    {
+      "children": [
+        "conv-intel-agent",
+        "security-analysis-agent",
+        "trust-behavior-agent",
+        "tool-governance-agent",
+        "security-orchestrator-agent",
+        "enkrypt-validator-service"
+      ],
+      "id": "sentinel-core-orchestration",
+      "label": "SentinelX Core Security Orchestration"
+    },
+    {
+      "children": [
+        "qdrant-security-memory"
+      ],
+      "id": "sentinel-data-layer",
+      "label": "Security Intelligence Memory"
+    },
+    {
+      "children": [
+        "enterprise-ai-agents-pool"
+      ],
+      "id": "protected-ecosystem-layer",
+      "label": "Protected Enterprise Ecosystem"
+    }
+  ],
+  "metadata": {}
+}
