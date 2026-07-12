@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import dotenv from 'dotenv';
 import { z } from 'zod';
@@ -16,6 +18,8 @@ import { getTraceSpans, getTraceSpansForCorrelation } from './utils/tracing.js';
 import { initMastra } from '../mastra.config.js';
 
 dotenv.config();
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Initialise Mastra (registers all 5 agents) and Qdrant (creates/seeds collections)
 initMastra();
@@ -109,6 +113,12 @@ function getClientIp(req: express.Request): string {
   const forwardedFor = req.header('x-forwarded-for')?.split(',')[0]?.trim();
   return forwardedFor || req.ip || req.socket.remoteAddress || 'unknown';
 }
+
+// Serve the bundled SecOps dashboard at the root so the Replit preview shows
+// something meaningful instead of a bare 404 for an API-only backend.
+app.get('/', (_req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'dashboard.html'));
+});
 
 app.get('/healthz', (_req, res) => {
   res.status(200).json({ status: 'ok', service: 'sentinelx' });
