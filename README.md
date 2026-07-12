@@ -357,6 +357,37 @@ GET /v1/metrics
 
 Returns `{ totalRequests, ruleOnlyResolved, llmInvoked, ruleOnlyPercentage, degradedResponses, cache: { hits, misses, hitRatePercentage } }` — see "Deterministic-First Design" above.
 
+### Session Behavioral Panel
+
+```http
+GET /v1/sessions/:sessionId/behavior
+```
+
+Returns a rolling behavioral profile computed over that session's request history (used by the live demo UI, see below):
+
+```json
+{
+  "sessionId": "demo-...",
+  "requestCount": 4,
+  "escalationRate": 0.5,
+  "topicShift": { "detected": false, "score": 0.93 },
+  "cosineDriftTrend": [0.97, 0.96, 0.88],
+  "flagRate": 0.5,
+  "repetitionSimilarity": 0.81,
+  "sessionRiskScore": 0.42,
+  "sessionRiskTier": "ELEVATED"
+}
+```
+
+- **escalationRate** — fraction of consecutive requests in the session whose risk score rose over the previous one.
+- **topicShift** — whether the latest prompt's embedding diverges (cosine similarity < 0.5) from the mean of the session's prior prompts.
+- **cosineDriftTrend** — cosine similarity between each consecutive pair of prompts, for sparklining.
+- **flagRate** — share of this session's requests that were not `ALLOW`.
+- **repetitionSimilarity** — highest cosine similarity between the latest prompt and any prior flagged (non-`ALLOW`) prompt in the session — a proxy for "retrying variations of something that already got blocked."
+- **sessionRiskScore` / `sessionRiskTier** — a cumulative `LOW` / `ELEVATED` / `HIGH` risk read on the session (blending recent average per-request risk, escalation rate, and flag rate), separate from any single request's verdict — it can climb even across a run of individually-`ALLOW`ed requests.
+
+This tracking is in-memory only (see "Current Implementation Notes").
+
 ## Demo Scenarios For Judges
 
 ### Safe request
@@ -429,6 +460,15 @@ The repository includes `dashboard.html`, a lightweight dashboard for reviewing 
 
 Start the API with `npm run dev`, then open `dashboard.html` in a browser.
 
+## Live Demo UI
+
+`demo.html` (served at `GET /demo`) is a live, interactive two-pane console for demoing SentinelX to an audience:
+
+- **Left pane — Prompt console**: type a request, or one-click the four README demo scenarios above; every prompt sent this session is logged with its verdict badge, timestamp, and correlation ID.
+- **Right pane — Live pipeline dashboard**: the 5-agent pipeline lights up stage by stage after each `/v1/execute` call (rendered from `GET /v1/traces?correlationId=...`), showing each stage's `source` (rule / llm / llm-cached / rule+llm) and latency; below it, the session behavioral panel (escalation rate, topic shift, cosine drift sparkline, flag rate, repetition similarity, and a cumulative session risk tier) updates live from `GET /v1/sessions/:sessionId/behavior`, plus a live `/v1/metrics` rule-only-resolution tile.
+
+A fresh `sessionId` is generated client-side on every page load (not persisted to `localStorage`), so reloading the page always starts a clean session with its risk tier reset to `LOW`.
+
 ## Enterprise Integrations
 
 SentinelX can notify enterprise tools of governance events using validated webhook payload schemas (`src/utils/integrations.ts`) rather than free-form calls:
@@ -453,7 +493,7 @@ Every payload carries the SentinelX `correlationId` so an incident opened in Jir
 
 ## Current Implementation Notes
 
-This repository contains the MVP implementation of SentinelX. It includes real API routes, in-memory approval state, Qdrant-backed seed data with fallback behavior, Enkrypt AI validation fallback, and a dashboard artifact.
+This repository contains the MVP implementation of SentinelX. It includes real API routes, Redis-backed approval state when `REDIS_URL` is configured (in-memory fallback otherwise), Qdrant-backed seed data with retry-with-backoff and fallback behavior, Enkrypt AI validation fallback, a review dashboard, and a live interactive demo UI. Alerts, audit events, and session behavioral history remain in-memory only.
 
 `npm run build` compiles cleanly. All `agent.generate()` calls use the `structuredOutput: { schema }` option (matching the current Mastra Agent API) instead of the unsupported legacy `output` option.
 

@@ -107,7 +107,7 @@ async function withRetry<T>(label: string, fn: () => Promise<T>, attempts = 3, b
 }
 
 // ─── Utility: deterministic lightweight vector ─────────────────────────────
-function makeVector(text: string): number[] {
+export function makeVector(text: string): number[] {
   const vec = new Array(VECTOR_SIZE).fill(0);
   for (let i = 0; i < text.length; i++) {
     vec[i % VECTOR_SIZE] = (vec[i % VECTOR_SIZE] + text.charCodeAt(i) / 255) % 1;

@@ -23,6 +23,7 @@ import { RequestMetadata } from './utils/securityTypes.js';
 import { getTraceSpans, getTraceSpansForCorrelation } from './utils/tracing.js';
 import { getMetricsSnapshot, isDegraded, clearDegradation, recordRequestOutcome } from './utils/metrics.js';
 import { setApproval, getApproval, deleteApproval, pendingApprovalCount, startApprovalSweepJob } from './utils/approvalsStore.js';
+import { recordSessionEvent, getSessionBehavior } from './utils/sessionBehavior.js';
 import { initMastra } from '../mastra.config.js';
 
 dotenv.config();
@@ -116,6 +117,11 @@ app.get('/', (_req, res) => {
   res.sendFile(path.join(__dirname, '..', 'dashboard.html'));
 });
 
+// Live, interactive two-pane judge demo (prompt console + live pipeline dashboard).
+app.get('/demo', (_req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'demo.html'));
+});
+
 app.get('/healthz', (_req, res) => {
   res.status(200).json({ status: 'ok', service: 'sentinelx' });
 });
@@ -192,15 +198,29 @@ app.post('/v1/execute', async (req: express.Request, res: express.Response) => {
     console.log(`=== SentinelX Decision: [${result.decision.status}] | Score: ${result.decision.confidenceScore} | degraded=${degraded} | corr=${correlationId} ===\n`);
 
     await storeConversation(sessionId, text, result.decision.status);
+    // Blend the security-analysis threat score with the final decision's
+    // severity and any governance concerns raised, so a session's risk
+    // signal responds to a request that got flagged/escalated (approval,
+    // sanitize) even when the raw signature/heuristic score alone was mild.
+    const decisionSeverityWeight: Record<string, number> = { ALLOW: 0, SANITIZE: 0.45, REQUIRE_HUMAN_APPROVAL: 0.65, BLOCK: 1 };
+    const riskScore = Number(Math.max(
+      1 - result.securityScore,
+      decisionSeverityWeight[result.decision.status] ?? 0,
+      result.governanceReasons.length > 0 ? 0.2 : 0
+    ).toFixed(2));
     addAuditEvent({
       correlationId,
       agentId,
       sessionId,
       status: result.decision.status,
       reason: result.decision.reason,
-      riskScore: Number((1 - result.securityScore).toFixed(2)),
+      riskScore,
       metadata: enrichedMetadata
     });
+    // Live Demo UI: track this request in the session's behavioral history
+    // (escalation rate, topic shift, cosine drift, flag rate, repetition,
+    // cumulative session risk tier) — GET /v1/sessions/:sessionId/behavior.
+    recordSessionEvent(sessionId, text, result.decision.status, riskScore, correlationId);
 
     if (result.decision.status === 'REQUIRE_HUMAN_APPROVAL') {
       const approvalId = `APPR-${crypto.randomUUID()}`;
@@ -306,6 +326,13 @@ app.get('/v1/audit', (req: express.Request, res: express.Response) => {
   res.status(200).json({ total: events.length, events, correlationId: res.locals.correlationId });
 });
 
+// Live Demo UI: session behavioral panel (escalation rate, topic shift,
+// cosine drift trend, flag rate, repetition similarity, session risk tier).
+app.get('/v1/sessions/:sessionId/behavior', (req: express.Request, res: express.Response) => {
+  const behavior = getSessionBehavior(req.params.sessionId);
+  res.status(200).json({ ...behavior, correlationId: res.locals.correlationId });
+});
+
 app.get('/v1/traces', (req: express.Request, res: express.Response) => {
   const correlationId = typeof req.query.correlationId === 'string' ? req.query.correlationId : undefined;
   const limit = Number(req.query.limit ?? 100);
@@ -360,5 +387,6 @@ app.listen(PORT, () => {
   console.log(`║  POST /v1/approval/respond ← HITL decisions          ║`);
   console.log(`║  GET  /v1/traces           ← LLM observability spans ║`);
   console.log(`║  GET  /v1/metrics          ← deterministic-first %   ║`);
+  console.log(`║  GET  /v1/sessions/:id/behavior ← session risk panel ║`);
   console.log(`╚══════════════════════════════════════════════════════╝\n`);
 });
