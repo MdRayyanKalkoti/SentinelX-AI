@@ -28,7 +28,8 @@ SentinelX acts as a zero-trust security layer for agentic systems. Instead of tr
 - Enkrypt AI guardrail validation with local fallback
 - Audit logs and alert tracking
 - Dashboard-ready REST API
-- Fail-safe behavior: invalid requests and internal pipeline failures default to `BLOCK`
+- Fail-safe behavior: invalid requests and internal pipeline failures hard `BLOCK`; LLM/provider outages degrade to the deterministic rule-only verdict instead (see "Fail-Safe Behavior" below)
+- Deterministic-first design: every agent rule-gates before calling an LLM, cutting LLM calls and latency on the majority of traffic (see "Deterministic-First Design" below)
 
 ## Architecture
 
@@ -122,15 +123,53 @@ The 5 agents always run **strictly sequentially** — Conversation Intelligence 
 
 ## LLM Observability
 
-Every LLM call across the 5-agent pipeline is wrapped in a trace span (`src/utils/tracing.ts`) capturing:
+Every LLM call across the 5-agent pipeline is traced through a real **OpenTelemetry** `NodeTracerProvider` (`src/utils/tracing.ts`), not a hand-rolled span format. Each span captures:
 
-- The request's correlation id (from `x-correlation-id`, propagated through every stage)
-- Agent id and model name/version
+- The request's correlation id (from `x-correlation-id`, propagated through every stage) as a span attribute
+- Agent id, model name/version, and the resolved decision `source` (`rule` / `llm` / `llm-cached` / `rule+llm`)
 - A SHA-256 hash of the prompt (for detecting prompt drift without logging raw content)
-- Latency in milliseconds
+- Latency in milliseconds, plus OTel's own trace/span IDs
 - Token usage, when the model provider reports it
 
-Spans are retrievable via `GET /v1/traces` (optionally filtered with `?correlationId=...`), giving end-to-end tracing across the pipeline for debugging, latency analysis, and token cost tracking. This is a lightweight, dependency-free stand-in for a full OpenTelemetry/OpenLLMetry exporter — swapping in a real OTel collector later only means replacing the `emitSpan()` implementation in `tracing.ts`; every call site stays the same.
+A console `SpanExporter` is always on so spans are visible in server logs out of the box. Setting `OTEL_EXPORTER_OTLP_ENDPOINT` additionally activates an OTLP exporter, so spans can be shipped to any OTel-compatible collector (Jaeger, Honeycomb, Grafana Tempo, etc.) with zero code changes. `emitSpan()`/`traceLLMCall()` call sites in every agent are unchanged from before — only the exporter backend changed. `GET /v1/traces` (optionally filtered with `?correlationId=...`) keeps working exactly as before for quick inspection without a separate collector.
+
+## Deterministic-First Design
+
+Every agent runs a deterministic **rule-gate** before it is allowed to call an LLM. The rule-gate is the primary decision path; the LLM is only invoked when the rule-gate genuinely cannot resolve the case on its own:
+
+| Agent | Rule-gate | LLM only when |
+| --- | --- | --- |
+| Conversation Intelligence | Regex/keyword intent classification (tool-call metadata, greetings, slash-commands) | Intent is genuinely ambiguous |
+| Security Analysis | Qdrant signature + heuristic scan | Exactly one weak match below the confidence floor (`SECURITY_ANALYSIS_RULE_GATE_CONFIDENCE`, default `0.85`) — a clean scan or a high-confidence match both resolve without the LLM |
+| Trust & Behavior | Base trust score vs. configurable high/low thresholds (`TRUST_RULE_GATE_HIGH` / `TRUST_RULE_GATE_LOW`) | Score sits in the gray zone between thresholds |
+| Tool Governance | Whitelist + least-privilege scope enforcement | Never — this agent no longer calls an LLM at all (removed in the Round 2 audit; policy enforcement is inherently deterministic) |
+| Security Orchestrator | Baseline verdict from the rules above | Upstream signals (threat flag, trust anomaly, governance action) disagree with each other |
+
+Every stage records its own `source` field, and `GET /v1/metrics` reports the aggregate:
+
+```json
+{
+  "totalRequests": 128,
+  "ruleOnlyResolved": 101,
+  "llmInvoked": 27,
+  "ruleOnlyPercentage": 78.9,
+  "degradedResponses": 2,
+  "llmCache": { "hits": 9, "misses": 18, "hitRatePercentage": 33.3 }
+}
+```
+
+A request counts as "rule-only" only if **every** stage resolved with `source: "rule"` — any single LLM call (cached or not) moves it into `llmInvoked`. This keeps the metric honest: it reflects how much traffic never touched the model, not just how much traffic avoided one particular stage.
+
+LLM responses that do get invoked are also cached by prompt hash (`LLM_CACHE_TTL_MS`, `LLM_CACHE_MAX_SIZE`), so a repeated prompt within the TTL window resolves as `llm-cached` without a second model call.
+
+## Fail-Safe Behavior
+
+SentinelX distinguishes two very different kinds of failure:
+
+- **Hard fail-safe `BLOCK`** — reserved for request schema validation errors and internal pipeline exceptions (bugs, unexpected nulls, etc). These are treated as "we don't know if this is safe," so the safe default is to deny.
+- **Graceful degradation** — an LLM/provider outage (timeout, rate limit, network error) does **not** produce a hard `BLOCK`. Each agent catches the failure and falls back to its own rule-gate result instead, marks the response `degraded: true`, and reports `source: "rule-only-degraded"` for that stage. The pipeline keeps running end-to-end on the deterministic signal it already has.
+
+Set `SIMULATE_LLM_FAILURE=true` to exercise this path locally without needing to actually take Featherless AI down — every `invokeLLM()` call will throw as if the provider were unreachable, and the response should come back as a rule-based verdict with `degraded: true` rather than `BLOCK`.
 
 ## Decision Types
 
@@ -309,6 +348,14 @@ GET /v1/audit
 GET /v1/traces
 GET /v1/traces?correlationId=<x-correlation-id from a /v1/execute response>
 ```
+
+### Deterministic-First Metrics
+
+```http
+GET /v1/metrics
+```
+
+Returns `{ totalRequests, ruleOnlyResolved, llmInvoked, ruleOnlyPercentage, degradedResponses, cache: { hits, misses, hitRatePercentage } }` — see "Deterministic-First Design" above.
 
 ## Demo Scenarios For Judges
 

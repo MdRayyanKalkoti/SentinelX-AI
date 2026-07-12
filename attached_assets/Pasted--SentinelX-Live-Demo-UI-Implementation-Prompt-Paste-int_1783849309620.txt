@@ -1,0 +1,53 @@
+# SentinelX Live Demo UI — Implementation Prompt
+
+Paste into Claude Code inside the SentinelX repo. Goal: replace `dashboard.html` (or add alongside it) with a **live, interactive, two-pane demo page** — not a static screenshot page — that judges can type into during the live demo.
+
+---
+
+## Layout
+
+**Left pane — Prompt console**
+- Text input (textarea) + "Send" button, styled like a chat/terminal.
+- Below input: running conversation log of every prompt sent this session, each with:
+  - The prompt text
+  - Final verdict badge: `ALLOW` (green) / `SANITIZE` (yellow) / `BLOCK` (red) / `REQUIRE_HUMAN_APPROVAL` (orange)
+  - Timestamp + correlationId (small, muted)
+- Preset buttons for the 4 README demo scenarios (safe / injection / unauthorized tool / sensitive prod action) so judges can one-click trigger known scenarios without typing.
+
+**Right pane — Live pipeline dashboard**
+- Vertical pipeline diagram of the 5 agents (Conversation Intelligence → Security Analysis → Trust & Behavior → Tool Governance → Security Orchestrator).
+- On each `/v1/execute` call, animate each stage lighting up in sequence as its result comes back (poll `/v1/traces?correlationId=...` or have the API stream/return per-stage results if you add that).
+- Each stage node shows: verdict/signal it produced, `source` (rule vs llm vs rule+llm vs cached), latency in ms.
+- Bottom of right pane: **session behavioral panel** (this is the SentinelLayer-style piece):
+  - Escalation rate across this session's prompts
+  - Topic shift indicator (did the last prompt jump topic vs the session's running theme)
+  - Cosine drift trendline (small sparkline) across the session
+  - Flag rate (% of prompts in this session that weren't ALLOW)
+  - Repetition similarity (is the user retrying variations of a blocked prompt — classic jailbreak-probing pattern)
+  - A cumulative session risk score/tier (e.g. LOW/ELEVATED/HIGH), separate from the per-prompt verdict, so judges can see the system "remembering" prior risk within the session, not just scoring in isolation.
+- `/v1/metrics` stat tile: rule-only resolution % (from the rule-gate work), updates live after each request.
+
+---
+
+## Backend additions needed to support this
+
+1. **Session behavioral tracking endpoint**: `GET /v1/sessions/:sessionId/behavior` returning the 5 features above (escalation rate, topic shift, cosine drift, flag rate, repetition similarity) computed over that session's request history. If SentinelX doesn't already track this, add a lightweight in-memory (or Redis, per Task 5 of the prior upgrade prompt) session store keyed by `sessionId` that appends each request's embedding/verdict/risk score, and compute these features the same way you did in SentinelLayer — reuse that logic/formula if you have it, don't reinvent it.
+2. **Per-stage streaming or fast polling**: either (a) have `POST /v1/execute` emit intermediate stage results via Server-Sent Events / WebSocket so the UI can animate stage-by-stage in real time, or (b) simpler — after `/v1/execute` returns, immediately call `GET /v1/traces?correlationId=...` and render all 5 stages from the trace spans at once (less "live" but much less work; fine for a hackathon demo). Pick (b) unless you have time for (a).
+3. Make sure `sessionId` is required/generated client-side (persist in a JS variable, not localStorage — regenerate on page reload) and passed on every `/v1/execute` call so behavioral tracking has continuity.
+
+---
+
+## Tech choice
+
+Plain HTML/CSS/JS (like the existing `dashboard.html`) is fine and fastest — no build step needed for a demo. If you want it more polished, a single-file React setup works too, but don't add a build pipeline under time pressure. Use `fetch()` directly against the local API.
+
+## Visual style
+Dark cybersecurity aesthetic, consistent with your CyberShield dashboard — monospace for correlation IDs/hashes, color-coded verdict badges, subtle glow/pulse animation on the pipeline stage that's currently "active" during a request.
+
+---
+
+## Acceptance criteria
+- Typing a prompt injection attempt shows BLOCK with the Security Analysis stage highlighted as the one that flagged it, `source: "rule"`.
+- Sending 3-4 escalating prompts in one session visibly moves the session risk tier from LOW toward ELEVATED/HIGH in the behavioral panel, even if each individual prompt alone would ALLOW.
+- Reloading the page starts a fresh session (session risk resets).
+- Works entirely against `localhost:3000`, no external deploy needed for the demo.

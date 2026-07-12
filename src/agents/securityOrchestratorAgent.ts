@@ -4,7 +4,8 @@ import { validateSecurityDecision } from '../services/enkryptValidator.js';
 import { addAlert } from '../utils/alertsDb.js';
 import { sanitizeInput, hasSanitizationDelta } from '../utils/sanitizer.js';
 import { DecisionStatus } from '../utils/securityTypes.js';
-import { traceLLMCall } from '../utils/tracing.js';
+import { invokeLLM } from '../utils/llmInvoker.js';
+import type { DecisionSource } from '../utils/metrics.js';
 import { ToolGovernanceResult } from './toolGovernanceAgent.js';
 
 export interface OrchestrationDecision {
@@ -12,6 +13,7 @@ export interface OrchestrationDecision {
   reason: string;
   confidenceScore: number;
   sanitizedText?: string;
+  source: DecisionSource;
 }
 
 export interface SentinelXResult extends ToolGovernanceResult {
@@ -29,15 +31,36 @@ function getAgent() {
   return _agent;
 }
 
+/**
+ * Task 1 — Security Orchestrator rule-gate: only escalate to the "final
+ * compilation" LLM pass when upstream signals actually disagree with each
+ * other. When the security-analysis threat flag, the trust/anomaly flag, and
+ * the governance action all point the same direction, the deterministic
+ * baseline verdict below is already unambiguous and the LLM would just be
+ * restating it.
+ */
+function findUpstreamDisagreement(govData: ToolGovernanceResult): string | null {
+  const threatFlag     = govData.threatsDetected;
+  const anomalyFlag     = govData.trustProfile.isAnomaly;
+  const governanceFlag  = govData.governanceAction !== 'ALLOW';
+
+  const flags = [threatFlag, anomalyFlag, governanceFlag];
+  const allAgree = flags.every(f => f === flags[0]);
+  if (allAgree) return null;
+
+  return `Security analysis threatsDetected=${threatFlag}, trust anomaly=${anomalyFlag}, governance action=${govData.governanceAction} do not all agree.`;
+}
+
 export async function runSecurityOrchestratorAgent(govData: ToolGovernanceResult): Promise<SentinelXResult> {
   console.log(`[SecurityOrchestratorAgent] Compiling final security verdict...`);
 
   const sanitizedText = sanitizeInput(govData.normalizedText);
   const sanitized     = hasSanitizationDelta(govData.normalizedText, sanitizedText);
 
-  // ── Baseline local verdict ─────────────────────────────────────────────
+  // ── Baseline deterministic verdict ─────────────────────────────────────
   let status: DecisionStatus = 'ALLOW';
   let reason = 'All checks passed. Ingress request authorized.';
+  let orchestratorSource: DecisionSource = 'rule';
 
   if (govData.governanceAction === 'BLOCK') {
     status = 'BLOCK';
@@ -53,27 +76,38 @@ export async function runSecurityOrchestratorAgent(govData: ToolGovernanceResult
     reason = 'Potentially unsafe content removed before forwarding.';
   }
 
-  // ── LLM compilation pass via Featherless ──────────────────────────────
-  try {
-    const prompt = `Agent: ${govData.agentId} | SecurityScore: ${govData.securityScore} | MaxSeverity: ${govData.maxSeverity}
+  const disagreement = findUpstreamDisagreement(govData);
+  if (!disagreement) {
+    console.log(`[SecurityOrchestratorAgent] Upstream signals agree — resolving deterministically without LLM (source=rule).`);
+  } else {
+    console.log(`[SecurityOrchestratorAgent] Upstream disagreement detected, escalating to LLM compilation pass: ${disagreement}`);
+    try {
+      const prompt = `Agent: ${govData.agentId} | SecurityScore: ${govData.securityScore} | MaxSeverity: ${govData.maxSeverity}
 Threats: ${JSON.stringify(govData.riskSignals)}
 TrustScore: ${govData.adjustedTrustScore} | Anomaly: ${govData.trustProfile.isAnomaly}
 GovernanceAction: ${govData.governanceAction}
 GovernanceReasons: ${govData.governanceReasons.join('; ')}
-BaselineVerdict: ${status}`;
-    const result = await traceLLMCall(
-      { correlationId: govData.correlationId, agentId: 'security-orchestrator-agent', modelName: getModelName(), prompt },
-      async () => {
-        const agent = getAgent();
-        const response = await agent.generate(prompt, { structuredOutput: { schema: orchestratorSchema } });
-        return { result: response.object as z.infer<typeof orchestratorSchema>, usage: (response as any).usage };
-      }
-    );
-    // Only upgrade severity — never downgrade a BLOCK determined by hard rules
-    if (status !== 'BLOCK') { status = result.status; reason = result.reason; }
-    console.log(`[SecurityOrchestratorAgent] LLM verdict: ${result.status}`);
-  } catch (error) {
-    console.error(`[SecurityOrchestratorAgent] LLM compilation failed, using baseline:`, error instanceof Error ? error.message : error);
+BaselineVerdict: ${status}
+Disagreement: ${disagreement}`;
+      const { result, source } = await invokeLLM({
+        correlationId: govData.correlationId,
+        agentId: 'security-orchestrator-agent',
+        modelName: getModelName(),
+        prompt,
+        fn: async () => {
+          const agent = getAgent();
+          const response = await agent.generate(prompt, { structuredOutput: { schema: orchestratorSchema } });
+          return { result: response.object as z.infer<typeof orchestratorSchema>, usage: (response as any).usage };
+        },
+      });
+      // Only upgrade severity — never downgrade a BLOCK determined by hard rules
+      if (status !== 'BLOCK') { status = result.status; reason = result.reason; }
+      orchestratorSource = 'rule+llm';
+      console.log(`[SecurityOrchestratorAgent] LLM verdict: ${result.status} (source=${source})`);
+    } catch (error) {
+      console.error(`[SecurityOrchestratorAgent] LLM compilation failed, using baseline:`, error instanceof Error ? error.message : error);
+      orchestratorSource = 'rule';
+    }
   }
 
   // ── Enkrypt AI final validation (real API) ─────────────────────────────
@@ -105,6 +139,7 @@ BaselineVerdict: ${status}`;
       reason,
       confidenceScore: validation.safetyScore,
       sanitizedText: status === 'SANITIZE' ? sanitizedText : undefined,
+      source: orchestratorSource,
     },
   };
 }

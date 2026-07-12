@@ -162,7 +162,7 @@
        STAT CARDS
     ═══════════════════════════════════════════════ */
     .stats-grid {
-      display: grid; grid-template-columns: repeat(5, 1fr);
+      display: grid; grid-template-columns: repeat(6, 1fr);
       gap: 14px; margin-bottom: 22px;
     }
     .stat-card {
@@ -637,6 +637,13 @@
         <div class="stat-label">Pending Approval</div>
         <div class="stat-delta"></div>
         <div class="metrics-bar"><div class="metrics-fill" style="background:linear-gradient(90deg,var(--purple2),var(--purple));width:0%" id="barPending"></div></div>
+      </div>
+      <div class="stat-card sc-blue">
+        <div class="stat-icon">🎯</div>
+        <div class="stat-value" id="statRuleOnly">—</div>
+        <div class="stat-label">Rule-Only Resolved</div>
+        <div class="stat-delta" id="deltaRuleOnly">Resolved without an LLM call</div>
+        <div class="metrics-bar"><div class="metrics-fill fill-blue" id="barRuleOnly" style="width:0%"></div></div>
       </div>
     </div>
 
@@ -1145,6 +1152,21 @@
   }
 
   /* ════════════════════════════════════════════
+     LOAD DETERMINISTIC-FIRST METRICS (Round 2)
+  ════════════════════════════════════════════ */
+  async function loadMetrics() {
+    try {
+      const r = await fetch(`${API}/v1/metrics`);
+      const d = await r.json();
+      const pct = d.ruleOnlyPercentage ?? 0;
+      document.getElementById('statRuleOnly').textContent = `${pct}%`;
+      document.getElementById('deltaRuleOnly').textContent =
+        `${d.ruleOnlyResolved ?? 0}/${d.totalRequests ?? 0} requests · ${d.llmInvoked ?? 0} LLM calls`;
+      document.getElementById('barRuleOnly').style.width = `${pct}%`;
+    } catch(e) { /* offline */ }
+  }
+
+  /* ════════════════════════════════════════════
      LOAD ALERTS
   ════════════════════════════════════════════ */
   async function loadAlerts() {
@@ -1535,7 +1557,7 @@
   ════════════════════════════════════════════ */
   async function loadAll() {
     await checkServerStatus();
-    await Promise.all([loadAlerts(), loadAudit()]);
+    await Promise.all([loadAlerts(), loadAudit(), loadMetrics()]);
   }
 
   /* ════════════════════════════════════════════

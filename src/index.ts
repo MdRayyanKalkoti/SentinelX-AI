@@ -12,9 +12,17 @@ import { runSecurityOrchestratorAgent } from './agents/securityOrchestratorAgent
 import { addAuditEvent, getAuditEvents } from './utils/auditLog.js';
 import { getAlerts, resolveAlert } from './utils/alertsDb.js';
 import { storeConversation, initQdrantCollections } from './utils/qdrant.js';
+// NOTE (Task 6, known limitation): checkRateLimit is an in-memory token
+// bucket keyed per-process. It resets on restart and does not share state
+// across horizontally-scaled instances — each instance enforces its own
+// independent limit. Fine for a single-instance demo/hackathon deployment;
+// a production multi-instance deployment needs a shared store (e.g. Redis
+// INCR + TTL) instead. Not fixed here to avoid over-engineering for the demo.
 import { checkRateLimit } from './utils/rateLimiter.js';
 import { RequestMetadata } from './utils/securityTypes.js';
 import { getTraceSpans, getTraceSpansForCorrelation } from './utils/tracing.js';
+import { getMetricsSnapshot, isDegraded, clearDegradation, recordRequestOutcome } from './utils/metrics.js';
+import { setApproval, getApproval, deleteApproval, pendingApprovalCount, startApprovalSweepJob } from './utils/approvalsStore.js';
 import { initMastra } from '../mastra.config.js';
 
 dotenv.config();
@@ -55,12 +63,9 @@ const approvalSchema = z.object({
   comment: z.string().max(500).optional()
 }).strict();
 
-interface PendingApproval {
-  requestData: unknown;
-  expiresAt: number;
-}
-
-const pendingApprovals = new Map<string, PendingApproval>();
+// Persistent approvals store (Task 5) — Redis-backed when REDIS_URL is set,
+// in-memory fallback otherwise. See src/utils/approvalsStore.ts.
+startApprovalSweepJob();
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: process.env.JSON_BODY_LIMIT ?? '256kb' }));
@@ -100,15 +105,6 @@ app.use((req, res, next) => {
   next();
 });
 
-function pruneExpiredApprovals(): void {
-  const now = Date.now();
-  for (const [approvalId, approval] of pendingApprovals.entries()) {
-    if (approval.expiresAt <= now) {
-      pendingApprovals.delete(approvalId);
-    }
-  }
-}
-
 function getClientIp(req: express.Request): string {
   const forwardedFor = req.header('x-forwarded-for')?.split(',')[0]?.trim();
   return forwardedFor || req.ip || req.socket.remoteAddress || 'unknown';
@@ -124,9 +120,15 @@ app.get('/healthz', (_req, res) => {
   res.status(200).json({ status: 'ok', service: 'sentinelx' });
 });
 
-app.get('/readyz', (_req, res) => {
-  pruneExpiredApprovals();
-  res.status(200).json({ status: 'ready', pendingApprovals: pendingApprovals.size });
+app.get('/readyz', async (_req, res) => {
+  const pending = await pendingApprovalCount();
+  res.status(200).json({ status: 'ready', pendingApprovals: pending });
+});
+
+// Task 1 acceptance criterion: expose the deterministic-first pipeline
+// metrics (rule-only resolution %) plus the LLM cache hit rate (Task 2).
+app.get('/v1/metrics', (_req, res) => {
+  res.status(200).json({ ...getMetricsSnapshot(), correlationId: res.locals.correlationId });
 });
 
 app.post('/v1/execute', async (req: express.Request, res: express.Response) => {
@@ -172,7 +174,22 @@ app.post('/v1/execute', async (req: express.Request, res: express.Response) => {
     const govData = await runToolGovernanceAgent(trustData);
     const result = await runSecurityOrchestratorAgent(govData);
 
-    console.log(`=== SentinelX Decision: [${result.decision.status}] | Score: ${result.decision.confidenceScore} | corr=${correlationId} ===\n`);
+    // Task 1 — every agent's `source` field, rolled up for /v1/metrics and
+    // returned to the caller so the decision is traceable to rule vs LLM.
+    const sourceTrail = {
+      intent: normalized.intentSource,
+      analysis: analysis.analysisSource,
+      trust: trustData.trustSource,
+      governance: govData.governanceSource,
+      orchestrator: result.decision.source,
+    };
+    // Task 3 — a request is "degraded" if any stage's LLM call failed and it
+    // fell back to its deterministic rule result instead of hard-blocking.
+    const degraded = isDegraded(correlationId);
+    clearDegradation(correlationId);
+    recordRequestOutcome(Object.values(sourceTrail), degraded);
+
+    console.log(`=== SentinelX Decision: [${result.decision.status}] | Score: ${result.decision.confidenceScore} | degraded=${degraded} | corr=${correlationId} ===\n`);
 
     await storeConversation(sessionId, text, result.decision.status);
     addAuditEvent({
@@ -186,10 +203,10 @@ app.post('/v1/execute', async (req: express.Request, res: express.Response) => {
     });
 
     if (result.decision.status === 'REQUIRE_HUMAN_APPROVAL') {
-      pruneExpiredApprovals();
       const approvalId = `APPR-${crypto.randomUUID()}`;
-      pendingApprovals.set(approvalId, {
+      await setApproval(approvalId, {
         expiresAt: Date.now() + APPROVAL_TTL_MS,
+        status: 'PENDING',
         requestData: {
           text,
           agentId,
@@ -214,7 +231,9 @@ app.post('/v1/execute', async (req: express.Request, res: express.Response) => {
           maxSeverity: result.maxSeverity,
           riskSignals: result.riskSignals,
           policyChecks: result.policyChecks,
-          respondEndpoint: 'POST /v1/approval/respond'
+          respondEndpoint: 'POST /v1/approval/respond',
+          source: sourceTrail,
+          degraded
         }
       });
       return;
@@ -227,6 +246,7 @@ app.post('/v1/execute', async (req: express.Request, res: express.Response) => {
       correlationId,
       agentId,
       sessionId,
+      degraded,
       sanitizedText: result.decision.sanitizedText,
       details: {
         intent: result.intent,
@@ -238,12 +258,19 @@ app.post('/v1/execute', async (req: express.Request, res: express.Response) => {
         driftPenaltyApplied: result.driftPenaltyApplied,
         agentAnomaly: result.trustProfile.isAnomaly,
         policyChecks: result.policyChecks,
-        governanceAction: result.governanceAction
+        governanceAction: result.governanceAction,
+        source: sourceTrail
       }
     });
   } catch (error: unknown) {
+    // Task 3 — hard fail-safe BLOCK path: reserved for schema validation
+    // errors and internal pipeline exceptions (bugs, unexpected null derefs,
+    // etc). LLM/provider unavailability is handled per-agent above and does
+    // NOT reach this catch block — it degrades to a rule-only verdict
+    // instead (see `degraded` handling above).
     const reason = error instanceof Error ? error.message : 'Unknown error';
-    console.error('SentinelX Pipeline Error:', error);
+    console.error('SentinelX Pipeline Error (internal exception, hard fail-safe BLOCK):', error);
+    clearDegradation(correlationId);
     addAuditEvent({
       correlationId,
       agentId,
@@ -286,8 +313,7 @@ app.get('/v1/traces', (req: express.Request, res: express.Response) => {
   res.status(200).json({ total: spans.length, spans, correlationId: res.locals.correlationId });
 });
 
-app.post('/v1/approval/respond', (req: express.Request, res: express.Response) => {
-  pruneExpiredApprovals();
+app.post('/v1/approval/respond', async (req: express.Request, res: express.Response) => {
   const parsed = approvalSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid approval response schema.', correlationId: res.locals.correlationId, issues: parsed.error.issues });
@@ -295,15 +321,15 @@ app.post('/v1/approval/respond', (req: express.Request, res: express.Response) =
   }
 
   const { approvalId, decision, supervisorId, comment } = parsed.data;
-  const pending = pendingApprovals.get(approvalId);
-  if (!pending) {
+  const pending = await getApproval(approvalId);
+  if (!pending || pending.status === 'EXPIRED' || pending.expiresAt <= Date.now()) {
     res.status(404).json({ error: `Approval ID ${approvalId} not found, expired, or already resolved.`, correlationId: res.locals.correlationId });
     return;
   }
 
   const finalDecision = decision === 'ALLOW' ? 'ALLOW' : 'BLOCK';
   console.log(`[HITL] Supervisor ${supervisorId} responded ${finalDecision} for approval ${approvalId}`);
-  pendingApprovals.delete(approvalId);
+  await deleteApproval(approvalId);
 
   res.status(200).json({
     approvalId,
@@ -333,5 +359,6 @@ app.listen(PORT, () => {
   console.log(`║  GET  /v1/audit                                      ║`);
   console.log(`║  POST /v1/approval/respond ← HITL decisions          ║`);
   console.log(`║  GET  /v1/traces           ← LLM observability spans ║`);
+  console.log(`║  GET  /v1/metrics          ← deterministic-first %   ║`);
   console.log(`╚══════════════════════════════════════════════════════╝\n`);
 });

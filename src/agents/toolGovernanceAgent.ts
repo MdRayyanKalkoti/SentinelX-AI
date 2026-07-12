@@ -1,8 +1,6 @@
-import { z } from 'zod';
-import { createToolGovernanceAgent, getModelName } from '../../mastra.config.js';
 import { queryEnterprisePolicy } from '../utils/qdrant.js';
 import { RequestMetadata, RiskSeverity } from '../utils/securityTypes.js';
-import { traceLLMCall } from '../utils/tracing.js';
+import type { DecisionSource } from '../utils/metrics.js';
 import { TrustBehaviorResult } from './trustBehaviorAgent.js';
 
 export interface ToolGovernanceResult extends TrustBehaviorResult {
@@ -10,6 +8,7 @@ export interface ToolGovernanceResult extends TrustBehaviorResult {
   policyChecks: string[];
   governanceAction: 'ALLOW' | 'BLOCK' | 'FLAG_FOR_APPROVAL';
   governanceReasons: string[];
+  governanceSource: DecisionSource;
 }
 
 const severityRank: Record<RiskSeverity, number> = { LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
@@ -21,22 +20,17 @@ function scopeViolations(metadata: RequestMetadata, allowed: string[]): string[]
   return (metadata.toolScopes ?? []).filter(s => !allowed.includes(s));
 }
 
-const govSchema = z.object({
-  requiresHumanApproval: z.boolean(),
-  governanceAction:      z.enum(['ALLOW', 'BLOCK', 'FLAG_FOR_APPROVAL']),
-  governanceReasons:     z.array(z.string()),
-});
-
-let _agent: ReturnType<typeof createToolGovernanceAgent> | null = null;
-function getAgent() {
-  if (!_agent) _agent = createToolGovernanceAgent();
-  return _agent;
-}
-
+// Task 1 audit note: Tool Governance is whitelist/scope enforcement, which is
+// inherently deterministic — enterprise policy is a fixed set of rules, not
+// something an LLM should be "interpreting" for a security-critical allow/
+// deny gate. Round 1 had an LLM policy-review pass layered on top of these
+// same rule checks; it added latency and non-determinism without adding
+// enforcement power (it could only echo or soften the deterministic verdict).
+// Round 2 removes it entirely — this agent is now 100% rule-based, always
+// `governanceSource: "rule"`.
 export async function runToolGovernanceAgent(trustData: TrustBehaviorResult): Promise<ToolGovernanceResult> {
-  console.log(`[ToolGovernanceAgent] Running Qdrant policy check + privilege enforcement...`);
+  console.log(`[ToolGovernanceAgent] Running deterministic Qdrant policy check + privilege enforcement (source=rule)...`);
 
-  // Fetch real policies from Qdrant
   const policies = await queryEnterprisePolicy(trustData.intent);
   const metadata = trustData.metadata;
   const governanceReasons: string[] = [];
@@ -77,30 +71,6 @@ export async function runToolGovernanceAgent(trustData: TrustBehaviorResult): Pr
     governanceReasons.push('Low trust score or behavioral anomaly requires HITL review.');
   }
 
-  // ── LLM policy review via Featherless ─────────────────────────────────
-  try {
-    const prompt = `Agent: ${trustData.agentId} | Intent: ${trustData.intent}
-Text: "${trustData.normalizedText}"
-Allowed Tools: ${JSON.stringify(trustData.trustProfile.allowedTools)}
-Allowed Scopes: ${JSON.stringify(trustData.trustProfile.allowedScopes)}
-Policies from Qdrant: ${policies.join('; ')}
-Severity: ${trustData.maxSeverity} | Trust Score: ${trustData.adjustedTrustScore}`;
-    const result = await traceLLMCall(
-      { correlationId: trustData.correlationId, agentId: 'tool-governance-agent', modelName: getModelName(), prompt },
-      async () => {
-        const agent = getAgent();
-        const response = await agent.generate(prompt, { structuredOutput: { schema: govSchema } });
-        return { result: response.object as z.infer<typeof govSchema>, usage: (response as any).usage };
-      }
-    );
-    if (result.governanceAction === 'BLOCK') governanceAction = 'BLOCK';
-    else if (result.requiresHumanApproval) requiresHumanApproval = true;
-    governanceReasons.push(...result.governanceReasons);
-    console.log(`[ToolGovernanceAgent] LLM verdict: ${result.governanceAction}`);
-  } catch (error) {
-    console.error(`[ToolGovernanceAgent] LLM policy check failed, using local rules:`, error instanceof Error ? error.message : error);
-  }
-
   const uniqueReasons = Array.from(new Set(governanceReasons));
   if (governanceAction !== 'BLOCK' && requiresHumanApproval) governanceAction = 'FLAG_FOR_APPROVAL';
 
@@ -110,5 +80,6 @@ Severity: ${trustData.maxSeverity} | Trust Score: ${trustData.adjustedTrustScore
     policyChecks: [...policies, ...uniqueReasons],
     governanceAction,
     governanceReasons: uniqueReasons,
+    governanceSource: 'rule',
   };
 }

@@ -1,3 +1,11 @@
+// ─── Known limitation (Task 6) ──────────────────────────────────────────────
+// This is a deliberately simple in-memory, per-process token bucket. It does
+// NOT share state across horizontally-scaled instances (each replica enforces
+// its own independent limit) and it resets on every restart/deploy. That is
+// acceptable for a single-instance demo/hackathon deployment. A production
+// multi-instance deployment would need a shared backing store (e.g. Redis
+// INCR + EXPIRE, or a sliding-window log in Redis/Postgres) instead — not
+// implemented here to avoid over-engineering beyond what this project needs.
 interface Bucket {
   count: number;
   resetAt: number;

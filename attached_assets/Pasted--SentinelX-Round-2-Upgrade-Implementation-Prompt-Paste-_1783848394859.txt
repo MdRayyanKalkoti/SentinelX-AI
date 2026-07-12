@@ -1,0 +1,113 @@
+# SentinelX Round 2 Upgrade — Implementation Prompt
+
+Paste this into Claude Code (or use as a work-order for yourself) inside the SentinelX repo root.
+
+---
+
+## Context
+
+SentinelX is a 5-agent AI security orchestrator (Mastra + Qdrant + Enkrypt AI) at `src/agents/*`, `src/index.ts`, `src/utils/*`. Round 1 judge feedback flagged: weak LLM observability, no structured prompting discipline, no PRD formalism, no working prototype demo. Round 2 goal: **deterministic-first architecture** — reduce LLM calls, make every decision traceable to a `source` (rule vs LLM), and close real production gaps.
+
+Work through the tasks below in order. After each task, run `npm run build` and confirm it's clean before moving to the next. Don't refactor unrelated code.
+
+---
+
+## Task 1 — Rule-gate every agent (highest priority)
+
+For each of the 5 agents in `src/agents/`, add a deterministic pre-filter function that runs **before** any LLM call and can short-circuit the agent's output entirely:
+
+- **Security Analysis Agent**: regex/signature match against `src/utils/securityTypes.ts` attack patterns → if matched with high confidence, return verdict directly, skip LLM.
+- **Trust & Behavior Agent**: if trust score is above/below a configurable high/low threshold (not in the ambiguous gray zone), resolve deterministically, skip LLM.
+- **Tool Governance Agent**: whitelist/scope checks must be 100% deterministic already — audit this agent and remove any LLM call if one exists.
+- **Conversation Intelligence Agent**: simple keyword/pattern-based intent classification first; only fall back to LLM classification if ambiguous.
+- **Security Orchestrator Agent**: only trigger the "final compilation LLM pass" if upstream signals disagree (e.g., one agent flags risk, another doesn't). Log the specific disagreement that triggered escalation.
+
+Every agent output must include a `source` field: `"rule"`, `"llm"`, or `"rule+llm"`.
+
+**Acceptance criteria:**
+- Add a counter/log that tracks % of `/v1/execute` calls resolved with zero LLM calls across the pipeline.
+- Expose this as `GET /v1/metrics` returning at minimum: `{ totalRequests, ruleOnlyResolved, llmInvoked, ruleOnlyPercentage }`.
+- All 4 demo scenarios in the README still produce their expected verdicts.
+
+---
+
+## Task 2 — Prompt-hash based LLM response caching
+
+In `src/utils/tracing.ts` (or a new `src/utils/llmCache.ts`), reuse the existing SHA-256 prompt hash to cache LLM verdicts with a short TTL (default 5 min, configurable via `LLM_CACHE_TTL_MS`). On cache hit, set `source: "llm-cached"` and skip the actual API call.
+
+**Acceptance criteria:**
+- Cache hit/miss counts exposed in `/v1/metrics`.
+- TTL and max cache size configurable via env vars.
+
+---
+
+## Task 3 — Graceful degradation on LLM/provider failure
+
+Currently: any pipeline failure → hard `BLOCK`. Split this into two paths:
+
+1. **LLM/provider unavailable** (Featherless API down/timeout): pipeline continues using only the rule-gate results from Task 1, returns a verdict with `source: "rule-only-degraded"` and a `degraded: true` flag, instead of blanket BLOCK.
+2. **Schema validation error / internal pipeline exception**: keep the existing hard fail-safe `BLOCK`.
+
+**Acceptance criteria:**
+- Simulate LLM provider timeout (e.g., env flag `SIMULATE_LLM_FAILURE=true`) and confirm the pipeline still returns a sensible verdict, not a blanket block.
+- Document this distinction in the README under "Fail-safe behavior."
+
+---
+
+## Task 4 — Real OpenTelemetry-compatible tracing
+
+Replace the custom `emitSpan()` in `src/utils/tracing.ts` with an actual OTel exporter (`@opentelemetry/api` + `@opentelemetry/sdk-trace-node`, console or OTLP exporter — OTLP if time allows, console exporter is an acceptable fallback for demo). Keep the same call sites (`emitSpan(...)`) so no agent code changes — just swap the implementation.
+
+**Acceptance criteria:**
+- Spans include: correlation id, agent id, model name/version, prompt hash, latency, token usage, `source`.
+- `GET /v1/traces?correlationId=...` still works.
+- README updated to show this is now real OTel, not a stand-in.
+
+---
+
+## Task 5 — Persistent state (replace in-memory)
+
+Move approvals, alerts, and audit log from in-memory objects to Redis (fastest to demo) or Postgres if you have time. Minimum viable: Redis with simple key patterns (`approval:{id}`, `alert:{id}`, `audit:{correlationId}`).
+
+**Acceptance criteria:**
+- Restarting the server does not lose pending approvals.
+- Add a background sweep job that expires approvals past `APPROVAL_TTL_MS` and marks them `EXPIRED` rather than leaving them stale.
+
+---
+
+## Task 6 — Rate limiter and Qdrant resilience
+
+- Confirm/document that the rate limiter is in-memory only and won't survive horizontal scaling (note this as a known limitation if not fixing — don't over-engineer for a hackathon).
+- Add basic retry-with-backoff (3 attempts, exponential) around Qdrant calls in `src/utils/qdrant.ts`, falling back to the existing seed/fallback data on exhaustion, with a log line so it's visible in demo.
+
+---
+
+## Task 7 — Minimal regression test suite
+
+Add `tests/` with automated tests for:
+- The 4 documented demo scenarios (safe, injection, unauthorized tool, sensitive prod action) — assert exact expected verdict.
+- Rule-gate short-circuit logic for each agent (exhaustive since it's deterministic — this is easy to test well and worth emphasizing to judges).
+- Degraded-mode behavior from Task 3.
+
+Use whatever test runner is already in `package.json`, or add `vitest` if none exists.
+
+**Acceptance criteria:** `npm test` runs and passes; add `npm test` to any CI config if one exists, else note it as a "Future Improvements" follow-up.
+
+---
+
+## Task 8 — Update README + dashboard
+
+- Update "LLM Observability" section to reflect real OTel (Task 4).
+- Update "Fail-safe behavior" bullet to reflect the degraded-mode split (Task 3).
+- Add a new section: **"Deterministic-First Design"** summarizing the rule-gate architecture and linking to the `/v1/metrics` endpoint, with a sample output showing rule-only resolution percentage.
+- If `dashboard.html` has time budget, add a simple stat tile showing `ruleOnlyPercentage` from `/v1/metrics` — this is the single most judge-visible artifact of this whole upgrade.
+
+---
+
+## Priority order if time-constrained
+
+1. Task 1 (rule-gates + `source` field + `/v1/metrics`) — do this no matter what, it's the core Round 2 narrative.
+2. Task 3 (graceful degradation) — cheap, high signal.
+3. Task 8 (README + dashboard stat) — judges need to *see* the number from Task 1.
+4. Task 4 (real OTel) — directly answers Round 1 feedback.
+5. Tasks 2, 5, 6, 7 as time allows.

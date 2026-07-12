@@ -1,4 +1,4 @@
-﻿export interface Alert {
+export interface Alert {
   id: string;
   timestamp: string;
   type: string;
@@ -10,6 +10,10 @@
   resolvedAt?: string;
 }
 
+// Known limitation (Task 5): alerts remain in-memory (unlike approvals,
+// which are Redis-backed when REDIS_URL is set — see approvalsStore.ts).
+// They do not survive a restart. Promoting this to the same optional-Redis
+// pattern is a natural follow-up once alert volume/retention needs it.
 const alerts: Alert[] = [];
 let alertCounter = 1;
 const MAX_ALERTS = Number(process.env.MAX_ALERTS ?? 500);

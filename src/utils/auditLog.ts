@@ -12,6 +12,10 @@ export interface AuditEvent {
   metadata?: RequestMetadata;
 }
 
+// Known limitation (Task 5): audit events remain in-memory (unlike
+// approvals, which are Redis-backed when REDIS_URL is set — see
+// approvalsStore.ts). They do not survive a restart; a compliance-grade
+// audit trail should eventually move to durable storage (Redis/Postgres).
 const auditEvents: AuditEvent[] = [];
 let auditCounter = 1;
 const MAX_AUDIT_EVENTS = Number(process.env.MAX_AUDIT_EVENTS ?? 1000);

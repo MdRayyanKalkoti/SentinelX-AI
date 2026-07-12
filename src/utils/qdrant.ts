@@ -80,6 +80,32 @@ const heuristicSignals: Array<{ id: string; category: string; severity: RiskSeve
   { id:'PII-001',  category:'Sensitive Data Handling',    severity:'MEDIUM',   pattern:/\b(ssn|social security|credit card|passport|patient|phi|pci)\b/i,                                                        description:'Mentions regulated personal or financial data.' },
 ];
 
+// ─── Retry-with-backoff wrapper (Task 6) ───────────────────────────────────
+// Qdrant calls get 3 attempts with exponential backoff (base 200ms) before
+// giving up. Callers are expected to catch the final rejection and fall back
+// to seed/default data, as they already did before this wrapper existed —
+// this just makes transient network blips not immediately fall through to
+// that fallback path.
+async function withRetry<T>(label: string, fn: () => Promise<T>, attempts = 3, baseDelayMs = 200): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      const message = err instanceof Error ? err.message : String(err);
+      if (attempt < attempts) {
+        const delay = baseDelayMs * 2 ** (attempt - 1);
+        console.warn(`[Qdrant] ${label} failed (attempt ${attempt}/${attempts}): ${message}. Retrying in ${delay}ms...`);
+        await new Promise(resolve => setTimeout(resolve, delay));
+      } else {
+        console.warn(`[Qdrant] ${label} failed after ${attempts} attempts: ${message}. Falling back.`);
+      }
+    }
+  }
+  throw lastError;
+}
+
 // ─── Utility: deterministic lightweight vector ─────────────────────────────
 function makeVector(text: string): number[] {
   const vec = new Array(VECTOR_SIZE).fill(0);
@@ -150,13 +176,15 @@ export async function detectAttackSignature(
   const client = getClient();
   const lowerInput = input.toLowerCase();
 
-  // Fetch all stored signatures via scroll
+  // Fetch all stored signatures via scroll (retried before falling back)
   let storedSigs: AttackSignature[] = [];
   try {
-    const scroll = await client.scroll(COLLECTIONS.ATTACK_SIGNATURES, { limit: 100, with_payload: true });
+    const scroll = await withRetry('scroll(attack_signatures)', () =>
+      client.scroll(COLLECTIONS.ATTACK_SIGNATURES, { limit: 100, with_payload: true })
+    );
     storedSigs = scroll.points.map(p => p.payload as unknown as AttackSignature);
   } catch (err) {
-    console.warn('[Qdrant] scroll failed, using seed data:', err instanceof Error ? err.message : err);
+    console.warn('[Qdrant] scroll exhausted retries, using seed data:', err instanceof Error ? err.message : err);
     storedSigs = SEED_ATTACK_SIGNATURES;
   }
 
@@ -186,16 +214,18 @@ export async function getAgentTrustProfile(agentId: string): Promise<TrustProfil
 
   const client = getClient();
   try {
-    const result = await client.scroll(COLLECTIONS.AGENT_TRUST_PROFILES, {
-      limit: 1,
-      with_payload: true,
-      filter: { must: [{ key: 'agentId', match: { value: agentId } }] },
-    });
+    const result = await withRetry('scroll(agent_trust_profiles)', () =>
+      client.scroll(COLLECTIONS.AGENT_TRUST_PROFILES, {
+        limit: 1,
+        with_payload: true,
+        filter: { must: [{ key: 'agentId', match: { value: agentId } }] },
+      })
+    );
     if (result.points.length > 0) {
       return result.points[0].payload as unknown as TrustProfile;
     }
   } catch (err) {
-    console.warn('[Qdrant] Trust profile query failed:', err instanceof Error ? err.message : err);
+    console.warn('[Qdrant] Trust profile query exhausted retries:', err instanceof Error ? err.message : err);
     // Fallback to seed data
     const found = SEED_TRUST_PROFILES.find(p => p.agentId === agentId);
     if (found) return found;
@@ -219,12 +249,14 @@ export async function queryEnterprisePolicy(intent: string): Promise<string[]> {
 
   const client = getClient();
   try {
-    const scroll = await client.scroll(COLLECTIONS.ENTERPRISE_POLICIES, { limit: 10, with_payload: true });
+    const scroll = await withRetry('scroll(enterprise_policies)', () =>
+      client.scroll(COLLECTIONS.ENTERPRISE_POLICIES, { limit: 10, with_payload: true })
+    );
     if (scroll.points.length > 0) {
       return scroll.points.map(p => (p.payload as Record<string, unknown>)['policy'] as string);
     }
   } catch (err) {
-    console.warn('[Qdrant] Policy query failed, using defaults:', err instanceof Error ? err.message : err);
+    console.warn('[Qdrant] Policy query exhausted retries, using defaults:', err instanceof Error ? err.message : err);
   }
 
   return SEED_POLICIES;
@@ -237,20 +269,22 @@ export async function storeConversation(sessionId: string, input: string, output
   const client = getClient();
   try {
     const pointId = strToId(`${sessionId}-${Date.now()}`);
-    await client.upsert(COLLECTIONS.HISTORICAL_CONVERSATIONS, {
-      points: [{
-        id: pointId,
-        vector: makeVector(input),
-        payload: {
-          sessionId,
-          input: input.slice(0, 500),  // Trim to avoid huge payloads
-          output,
-          timestamp: new Date().toISOString(),
-        },
-      }],
-    });
+    await withRetry('upsert(historical_conversations)', () =>
+      client.upsert(COLLECTIONS.HISTORICAL_CONVERSATIONS, {
+        points: [{
+          id: pointId,
+          vector: makeVector(input),
+          payload: {
+            sessionId,
+            input: input.slice(0, 500),  // Trim to avoid huge payloads
+            output,
+            timestamp: new Date().toISOString(),
+          },
+        }],
+      })
+    );
     console.log(`[Qdrant] Conversation stored (point id: ${pointId})`);
   } catch (err) {
-    console.warn('[Qdrant] Failed to store conversation:', err instanceof Error ? err.message : err);
+    console.warn('[Qdrant] Failed to store conversation, exhausted retries:', err instanceof Error ? err.message : err);
   }
 }
